@@ -137,7 +137,15 @@ the security rules) against temporary repositories; they need no display and no
 network.
 
 ## License
+Copyright © 2026 OPAL S.r.L.
 
-GPL-3.0-or-later.
+gitcc is free software: you can redistribute it and/or modify it under the terms
+of the GNU General Public License as published by the Free Software Foundation,
+either version 3 of the License, or (at your option) any later version.
 
-Copyright © 2026 Carlo Caligaris. Contact: c2.7182@gmail.com.
+gitcc is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the [LICENSE](LICENSE) file for details.
+
+Author: Carlo Caligaris. Contact: <c2.7182@gmail.com>.
+
