@@ -13,6 +13,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from gitcc import config
+
 from .branches import cherry_verdict
 from .merge import Strategy, verdict
 from .models import (
@@ -42,34 +44,89 @@ def group_locals(members: Members) -> tuple[list[str], dict[str, list[str]]]:
     return common, partial
 
 
-def switch_targets(members: Members) -> list[tuple[str, str]]:
+SWITCH_TRACK, SWITCH_CREATE, SWITCH_HERE = "track", "create", "here"
+
+
+@dataclass(frozen=True)
+class SwitchLine:
+    """One line of a group branch's note in the switch dropdowns (owner, 2026-12-09:
+    the projects listed by what switching does there, easy to read): `how` is
+    SWITCH_TRACK (taken from `remote`), SWITCH_CREATE or SWITCH_HERE (already a
+    local branch)."""
+    how: str
+    projects: tuple[str, ...]
+    remote: str = ""
+
+    @property
+    def words(self) -> str:
+        return {SWITCH_TRACK: f"from {self.remote}", SWITCH_CREATE: "new branch",
+                SWITCH_HERE: "already local"}[self.how]
+
+    @property
+    def text(self) -> str:
+        return f"{self.words}: {', '.join(self.projects)}"
+
+
+SwitchNote = tuple[SwitchLine, ...]  # () for a branch every project has locally
+
+
+def note_text(note: SwitchNote) -> str:
+    """The note in one line (tooltip, screen reader): "from origin: api; new branch: web"."""
+    return "; ".join(line.text for line in note)
+
+
+def _remote_of(remotes: set[str], preferred: str) -> str:
+    # The remote GroupRepo.switch takes it from (repo_set._remote_branch_for): the
+    # preferred one first, else the first by name.
+    return preferred if preferred in remotes else sorted(remotes)[0]
+
+
+def switch_targets(members: Members, preferred: str = "origin") -> list[tuple[str, SwitchNote]]:
     """Every branch the group can switch to (owner, 2026-12-08: not only those every
     project has): local branches of any project and remote branches (by name) of
-    any project; first those every project has locally (note ""), then the others
-    with a note saying what switching does in the projects without it locally
-    ("from the remote in api; to create in web"; GroupRepo.switch plans it)."""
+    any project; first those every project has locally (note ()), then the others
+    with a note saying what switching does in each project: taken from a remote
+    (one line per remote), created, already local (GroupRepo.switch plans it).
+    `preferred`: repositories.default_remote."""
     local = {label: {b.name for b in s.local_branches} for label, s in members}
-    remote = {label: {b.branch for b in s.remote_branches if b.branch != "HEAD"} for label, s in members}
-    names = sorted(set().union(*local.values(), *remote.values())) if members else []
+    remote: dict[str, dict[str, set[str]]] = {}  # label -> branch -> remotes having it
+    for label, s in members:
+        remote[label] = {}
+        for b in s.remote_branches:
+            if b.branch != "HEAD":
+                remote[label].setdefault(b.branch, set()).add(b.remote)
+    names = sorted(set().union(*local.values(), *(set(r) for r in remote.values()))) if members else []
     common, others = [], []
     for name in names:
         lacking = [label for label, _s in members if name not in local[label]]
         if not lacking:
-            common.append((name, ""))
+            common.append((name, ()))
             continue
-        tracked = [label for label in lacking if name in remote[label]]
-        created = [label for label in lacking if name not in remote[label]]
-        parts = [f"from the remote in {', '.join(tracked)}" if tracked else "",
-                 f"to create in {', '.join(created)}" if created else ""]
-        others.append((name, "; ".join(p for p in parts if p)))
+        by_remote: dict[str, list[str]] = {}
+        created = []
+        for label in lacking:
+            if name in remote[label]:
+                by_remote.setdefault(_remote_of(remote[label][name], preferred), []).append(label)
+            else:
+                created.append(label)
+        here = [label for label, _s in members if label not in lacking]
+        lines = [SwitchLine(SWITCH_TRACK, tuple(labels), r)
+                 for r, labels in sorted(by_remote.items(), key=lambda kv: (kv[0] != preferred, kv[0]))]
+        if created:
+            lines.append(SwitchLine(SWITCH_CREATE, tuple(created)))
+        if here:
+            lines.append(SwitchLine(SWITCH_HERE, tuple(here)))
+        others.append((name, tuple(lines)))
     return common + others
 
 
-def switch_choices(members: Members, branch: str | None) -> tuple[list[str], dict[str, str]]:
+def switch_choices(members: Members, branch: str | None,
+                   preferred: str | None = None) -> tuple[list[str], dict[str, SwitchNote]]:
     """The names of a dropdown of the group's branch (context band, Branches page)
     and the notes of those not local everywhere; the group's `branch` always listed
-    (first when no project has it locally any more)."""
-    targets = switch_targets(members)
+    (first when no project has it locally any more). `preferred` defaults to
+    repositories.default_remote."""
+    targets = switch_targets(members, preferred or config.current()["repositories.default_remote"])
     names = [name for name, _note in targets]
     if branch and branch not in names:
         names.insert(0, branch)

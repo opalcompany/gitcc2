@@ -29,6 +29,7 @@ from gitcc import config
 from gitcc.git.group_branches import (
     GroupComparison,
     GroupMergePreview,
+    SwitchNote,
     deletable_names,
     group_locals,
     group_merge_verdict,
@@ -94,7 +95,7 @@ class GroupBranchesView(Gtk.Box):
         self._source.connect("notify::selected", self._on_source_selected)
         self._left = CommitPanel(self._source, BranchKind.REMOTE, "")
         self._current, self._current_model = branch_dropdown(BranchKind.CURRENT)
-        self._current_notes: dict[str, str] = {}
+        self._current_notes: dict[str, SwitchNote] = {}
         self._current.set_list_factory(noted_factory(self._current_notes))
         self._current.set_tooltip_text("The group's branch: choose another to switch every project to it")
         self._current.connect("notify::selected", self._on_current_selected)

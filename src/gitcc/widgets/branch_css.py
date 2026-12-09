@@ -26,6 +26,7 @@ import enum
 import zlib
 
 from gitcc.config import Config
+from gitcc.git.group_branches import SWITCH_CREATE, SWITCH_HERE, SWITCH_TRACK
 from gitcc.widgets.commit_filter import COLOR_KEYS, Tier, palette_key
 
 # Background tint of chips and panel headers (alpha of the configured color).
@@ -92,6 +93,17 @@ class BranchKind(enum.Enum):
     @property
     def css_class(self) -> str:
         return f"branch-{self.key}"
+
+
+# The tag of each line under a group branch in the switch dropdowns (owner,
+# 2026-12-09: the projects by state, easy to tell apart): (CSS classes, icon) in the
+# color language above, never color alone. Taken from a remote = remote (purple,
+# cloud); created = a local branch (blue, branch icon); already local = neutral pill.
+SWITCH_TAGS = {
+    SWITCH_TRACK: (("branch-chip", BranchKind.REMOTE.css_class), BranchKind.REMOTE.icon),
+    SWITCH_CREATE: (("branch-chip", BranchKind.LOCAL.css_class), BranchKind.LOCAL.icon),
+    SWITCH_HERE: (("gitcc-pill",), BranchKind.CURRENT.icon),
+}
 
 
 def rgb(color: str) -> RGB:

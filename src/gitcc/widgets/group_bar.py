@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from gi.repository import Gdk, GObject, Gtk
 
-from gitcc.git.group_branches import switch_choices
+from gitcc.git.group_branches import SwitchNote, switch_choices
 from gitcc.widgets import layout, summaries
 from gitcc.widgets.branch_css import BranchKind, sync_css_class
 from gitcc.widgets.branch_style import branch_dropdown, noted_factory
@@ -58,7 +58,7 @@ class GroupBar(Gtk.Box):
         # every project has, like the Branches page's right dropdown.
         self._branch, self._branch_model = branch_dropdown(BranchKind.CURRENT)
         self._branch.set_valign(Gtk.Align.CENTER)
-        self._branch_notes: dict[str, str] = {}
+        self._branch_notes: dict[str, SwitchNote] = {}
         self._branch.set_list_factory(noted_factory(self._branch_notes))
         self._branch_names: list[str] = []
         self._group_branch: str | None = None

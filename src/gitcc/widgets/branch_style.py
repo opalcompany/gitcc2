@@ -25,9 +25,11 @@ from dataclasses import dataclass
 from gi.repository import Adw, Gdk, Gtk, Pango
 
 from gitcc import config
+from gitcc.git.group_branches import SWITCH_HERE, SwitchLine, SwitchNote, note_text
 from gitcc.widgets import layout
 from gitcc.widgets.branch_css import (
     PAGE,
+    SWITCH_TAGS,
     TINTED,
     BranchKind,
     branch_css,
@@ -264,29 +266,56 @@ def plain_factory() -> Gtk.ListItemFactory:
     return factory
 
 
-def noted_factory(notes: dict[str, str]) -> Gtk.ListItemFactory:
+SWITCH_TAG_CHARS = 14  # tags of one width, so the project names start in one column
+
+
+def switch_line(line: SwitchLine) -> Gtk.Widget:
+    """One line under a group branch: a colored tag with its icon and words ("from
+    origin", "new branch", "already local"), then the projects."""
+    classes, icon = SWITCH_TAGS[line.how]
+    tag = Gtk.Box(spacing=4, valign=Gtk.Align.START, css_classes=[*classes, "caption"])
+    tag.append(Gtk.Image(icon_name=icon))
+    tag.append(Gtk.Label(label=line.words, xalign=0, width_chars=SWITCH_TAG_CHARS,
+                         ellipsize=Pango.EllipsizeMode.END))
+    projects = Gtk.Label(label=", ".join(line.projects), xalign=0, hexpand=True, wrap=True,
+                         wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=POPUP_MAX_CHARS)
+    if line.how == SWITCH_HERE:
+        projects.add_css_class("dim-label")  # nothing changes there
+    row = Gtk.Box(spacing=8)
+    row.append(tag)
+    row.append(projects)
+    return row
+
+
+def noted_factory(notes: dict[str, SwitchNote]) -> Gtk.ListItemFactory:
     """For Gtk.DropDown.list_factory: plain names, and under a name its note from
-    `notes` (read at each bind: the caller updates the dict in place), e.g. what
-    switching a linked group to a branch some projects lack does (owner,
-    2026-12-08)."""
+    `notes` (read at each bind: the caller updates the dict in place): what
+    switching a linked group to a branch some projects lack does, one line per
+    state with its projects (owner, 2026-12-08 and 2026-12-09)."""
     factory = Gtk.SignalListItemFactory()
 
     def setup(_factory, item: Gtk.ListItem) -> None:
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         box.append(Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END,
                              width_chars=POPUP_MIN_CHARS, max_width_chars=POPUP_MAX_CHARS))
-        box.append(Gtk.Label(xalign=0, wrap=True, max_width_chars=POPUP_MAX_CHARS,
-                             css_classes=["caption", "dim-label"]))
+        box.append(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3,
+                           margin_start=layout.INNER, margin_bottom=2))
         item.set_child(box)
 
     def bind(_factory, item: Gtk.ListItem) -> None:
         text = item.get_item().get_string()
         name = item.get_child().get_first_child()
-        note = name.get_next_sibling()
+        lines = name.get_next_sibling()
+        note = notes.get(text, ())
         name.set_label(text)
         name.set_tooltip_text(text if len(text) > POPUP_MAX_CHARS else None)
-        note.set_label(notes.get(text, ""))
-        note.set_visible(bool(notes.get(text)))
+        while (child := lines.get_first_child()) is not None:
+            lines.remove(child)
+        for line in note:
+            lines.append(switch_line(line))
+        lines.set_visible(bool(note))
+        item.get_child().update_property([Gtk.AccessibleProperty.LABEL],
+                                         [f"{text}: {note_text(note)}" if note else text])
 
     factory.connect("setup", setup)
     factory.connect("bind", bind)

@@ -277,19 +277,51 @@ def test_switch_targets_list_every_branch():
     """The group's branch dropdowns offer every branch (owner, 2026-12-08): first
     those every project has locally, then the others, saying what happens where
     the branch is not local (taken from the remote, or created)."""
-    from gitcc.git.group_branches import switch_targets
+    from gitcc.git.group_branches import note_text, switch_targets
     members = [("app", state(local=("main", "feat", "x"), remote=("origin/main",))),
                ("api", state(local=("main",), remote=("origin/main", "origin/feat"))),
                ("web", state(local=("main", "x"), remote=("origin/main", "origin/HEAD")))]
-    assert switch_targets(members) == [
+    targets = switch_targets(members)
+    assert [(name, note_text(note)) for name, note in targets] == [
         ("main", ""),
-        ("feat", "from the remote in api; to create in web"),
-        ("x", "to create in api")]
+        ("feat", "from origin: api; new branch: web; already local: app"),
+        ("x", "new branch: api; already local: app, web")]
     from gitcc.git.group_branches import switch_choices
-    names, notes = switch_choices(members, "main")
-    assert names == ["main", "feat", "x"] and notes == {"feat": "from the remote in api; to create in web",
-                                                         "x": "to create in api"}
-    assert switch_choices(members, "gone")[0][0] == "gone"  # the group's branch always listed
+    names, notes = switch_choices(members, "main", "origin")
+    assert names == ["main", "feat", "x"] and set(notes) == {"feat", "x"}
+    assert switch_choices(members, "gone", "origin")[0][0] == "gone"  # the group's branch always listed
+
+
+def test_switch_notes_list_projects_by_state_and_remote():
+    """The group branch dropdowns show each project's state on its own line (owner,
+    2026-12-09: the projects "from remote" were hard to find in one dim sentence):
+    one line per remote the branch is taken from (the preferred remote first, the
+    one GroupRepo.switch takes when a project has both), then created, then already
+    local; every project of the group on exactly one line."""
+    from gitcc.git.group_branches import SWITCH_CREATE, SWITCH_HERE, SWITCH_TRACK, switch_targets
+    members = [("app", state(local=("main", "feat"), remote=())),
+               ("api", state(local=("main",), remote=("nas/feat", "origin/feat"))),
+               ("db", state(local=("main",), remote=("nas/feat",))),
+               ("web", state(local=("main",), remote=()))]
+    note = dict(switch_targets(members, "origin"))["feat"]
+    assert [(line.how, line.remote, line.projects) for line in note] == [
+        (SWITCH_TRACK, "origin", ("api",)),
+        (SWITCH_TRACK, "nas", ("db",)),
+        (SWITCH_CREATE, "", ("web",)),
+        (SWITCH_HERE, "", ("app",))]
+    assert [line.words for line in note] == ["from origin", "from nas", "new branch", "already local"]
+    assert sorted(p for line in note for p in line.projects) == ["api", "app", "db", "web"]
+
+
+def test_switch_note_tags_carry_color_and_icon():
+    """Each state line in the dropdown has a tag in the §4.11 color language with
+    its icon (never color alone): a remote's purple and cloud for "from origin",
+    a local branch's blue for "new branch", neutral for "already local"."""
+    from gitcc.git.group_branches import SWITCH_CREATE, SWITCH_HERE, SWITCH_TRACK
+    from gitcc.widgets.branch_css import SWITCH_TAGS, BranchKind
+    assert SWITCH_TAGS[SWITCH_TRACK] == (("branch-chip", BranchKind.REMOTE.css_class), BranchKind.REMOTE.icon)
+    assert SWITCH_TAGS[SWITCH_CREATE] == (("branch-chip", BranchKind.LOCAL.css_class), BranchKind.LOCAL.icon)
+    assert "branch-chip" not in SWITCH_TAGS[SWITCH_HERE][0] and SWITCH_TAGS[SWITCH_HERE][1]
 
 
 def preview(source="feat", commits=1, up_to_date=False, ff=True, conflicts=()) -> MergePreview:
