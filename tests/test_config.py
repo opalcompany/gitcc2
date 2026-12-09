@@ -398,6 +398,16 @@ def test_default_window_fits_the_monitor():
     assert layout.fit_window(2000, 1500, (500, 400)) == layout.MIN_WINDOW
 
 
+def test_wide_dialog_fits_its_window():
+    """A wide confirmation (owner, 2026-12-09: Delete branch… read too little) is
+    WIDE_DIALOG px, but never wider than its window less a margin: in a narrow window
+    a fixed width would push the dialog's buttons off screen."""
+    assert layout.wide_dialog_width(0) == layout.WIDE_DIALOG  # window not measured yet
+    assert layout.wide_dialog_width(1280) == layout.WIDE_DIALOG
+    assert layout.wide_dialog_width(600) == 600 - layout.DIALOG_MARGIN
+    assert layout.wide_dialog_width(20) == 0
+
+
 def test_rgb_accepts_short_colors():
     """"#17d" is valid in the file, so the tint must handle it."""
     assert rgb("#17d") == (0x11, 0x77, 0xdd)
@@ -521,6 +531,40 @@ def test_group_pills_by_what_they_have_to_sync(dark: bool):
     for kind in ("ahead", "behind"):
         color = defaults.color(f"sync.{kind}", dark)
         assert theme_text_contrast(color, SYNC_ALPHA[dark], dark) >= MIN_CONTRAST, kind
+
+
+@pytest.mark.parametrize("dark", [False, True])
+def test_delete_rows_colored_by_distance(dark: bool):
+    """Delete branch… rows (owner, 2026-12-09): orange with commits only on the
+    branch (also when it is behind too: the case to look at), green when it is the
+    same commit, light blue when merged but the other has more; the remote branch
+    row the same (in sync = green). The words stay; the colors configurable
+    ([colors.distance]); the theme's text readable (4.5:1) on each tint."""
+    from gitcc.git.models import DeletePlan
+    from gitcc.widgets.branch_css import DISTANCES, SYNC_ALPHA, distance_css_class
+    from gitcc.widgets import summaries
+    assert summaries.distance_tone(2, 0) == summaries.distance_tone(2, 5) == "ahead"
+    assert summaries.distance_tone(0, 0) == "merged"
+    assert summaries.distance_tone(0, 3) == "behind"
+    rows = summaries.distance_rows((("main", 0, 0), ("develop", 0, 4), ("release", 1, 1)))
+    assert [css for _n, _w, css in rows] == [distance_css_class(t) for t in ("merged", "behind", "ahead")]
+    assert rows[1][:2] == ("develop", "↑0 only here · ↓4 only there · fully merged")  # words kept
+    assert summaries.distance_rows((("main", 0, 0),), "protected branch")[0][:2] == (
+        "main: ↑0 only here · ↓0 only there · fully merged", "protected branch")
+    tip = "a" * 40
+    plan = DeletePlan("f", tip, "origin/f", (), False, False, upstream_oid=tip)
+    assert summaries.upstream_row(plan) == ("origin/f: in sync", "remote branch", distance_css_class("merged"))
+    ahead = DeletePlan("f", tip, "origin/f", (), False, False, upstream_oid="b" * 40, upstream_ahead=1)
+    assert summaries.upstream_row(ahead)[2] == distance_css_class("ahead")
+    cfg, problems = config.parse('[colors.distance]\nahead = { light = "#aa5500", dark = "#ffaa00" }\n')
+    assert problems == []
+    r, g, b = rgb("#ffaa00" if dark else "#aa5500")
+    assert f"row.{distance_css_class('ahead')} {{ background-color: rgba({r}, {g}, {b}, {SYNC_ALPHA[dark]}); }}" \
+        in branch_css(cfg, dark)
+    defaults = config.Config()
+    for tone in DISTANCES:
+        color = defaults.color(f"distance.{tone}", dark)
+        assert theme_text_contrast(color, SYNC_ALPHA[dark], dark) >= MIN_CONTRAST, tone
 
 
 @pytest.mark.parametrize("dark", [False, True])

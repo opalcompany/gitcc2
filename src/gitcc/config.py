@@ -225,6 +225,15 @@ SCHEMA: dict[str, tuple[Any, Check]] = {
     "colors.sync.ahead.dark": ("#ff7b63", _color),
     "colors.sync.behind.light": ("#0f9bd7", _color),
     "colors.sync.behind.dark": ("#62c5f5", _color),
+    # Delete branch… rows (owner, 2026-12-09): a branch against a protected branch or
+    # its upstream: `merged` (same commit), `behind` (merged, the other has more),
+    # `ahead` (commits only here).
+    "colors.distance.merged.light": ("#26a269", _color),
+    "colors.distance.merged.dark": ("#57e389", _color),
+    "colors.distance.behind.light": ("#0f9bd7", _color),
+    "colors.distance.behind.dark": ("#62c5f5", _color),
+    "colors.distance.ahead.light": ("#e66100", _color),
+    "colors.distance.ahead.dark": ("#ffa348", _color),
     # The diff pane (owner, 2026-12-08): a light tint behind removed and added
     # lines, a stronger one behind the words that changed (branch_css.DIFF_ALPHA).
     "colors.diff.added.light": ("#2ec27e", _color),
@@ -320,6 +329,14 @@ removed   = { light = "#4f6d7a", dark = "#8fb0c0" }   # × deleted earlier (File
 [colors.sync]
 ahead  = { light = "#e01b24", dark = "#ff7b63" }
 behind = { light = "#0f9bd7", dark = "#62c5f5" }
+
+# Delete branch… rows: the branch against each protected branch and its remote
+# branch. merged: the same commit; behind: merged, the other has more; ahead:
+# commits only on the branch.
+[colors.distance]
+merged = { light = "#26a269", dark = "#57e389" }
+behind = { light = "#0f9bd7", dark = "#62c5f5" }
+ahead  = { light = "#e66100", dark = "#ffa348" }
 
 # The diff pane: a light tint of these behind removed and added lines, a
 # stronger one behind the words that changed.

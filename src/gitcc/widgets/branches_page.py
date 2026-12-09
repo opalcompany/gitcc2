@@ -7,9 +7,10 @@ Layout (top to bottom):
                     (no automatic fetch: the user fetches)
     two panels      source (any branch, dropdown; ⋮ on a local one: New branch from
                     here…, Delete) → current branch (dropdown of the local branches:
-                    choosing one switches to it; New branch…, ⋮ Delete branch ▸); each
+                    choosing one switches to it; New branch…); each
                     lists its own commits first, then the common history dimmed, "Show more"
-    options         "Only differences" (hides the common history)
+    options         "Only differences" (hides the common history), Explore…,
+                    Delete a branch… ▾ (the local branches that can go)
     action bar      "Merge [source] → into [current]", the dry run, the exact command,
                     [Merge ▾] with the mode (merge commit, fast-forward only, squash)
 
@@ -46,6 +47,7 @@ from gitcc.widgets.branch_style import branch_dropdown
 from gitcc.widgets.branch_css import BranchKind
 from gitcc.widgets.branch_panels import NO_COMMON_HISTORY, CommitPanel, align_lists, fill_sides
 from gitcc.widgets.branch_style import STATEMENT, Chip, Dim, Sentence, set_group_tint
+from gitcc.widgets.delete_menu import delete_menu, delete_menu_button
 from gitcc.widgets.dry_run_line import DryRunLine
 from gitcc.widgets.group_branches_view import GroupBranchesView
 from gitcc.widgets.in_progress_view import InProgressView
@@ -168,15 +170,13 @@ class BranchesPage(Adw.Bin):
         self._left.set_on_activate(lambda commit, _p: self.emit("explore-requested", "left", commit.oid))
         self._right.set_on_activate(lambda commit, _p: self.emit("explore-requested", "right", commit.oid))
 
-        # New branch… and ⋮ (Delete branch ▸ the local branches that can go) on the
-        # right; ⋮ on a local source: New branch from here…, Delete. Remote branches
-        # have no menu: no branch from a remote branch, no remote deletion (M18).
+        # New branch… on the right; ⋮ on a local source: New branch from here…,
+        # Delete. Remote branches have no menu: no branch from a remote branch, no
+        # remote deletion (M18). "Delete a branch…" is in the row under the panels
+        # (owner, 2026-12-09: in the current branch's header it read as deleting it).
         self._right.add_header_widget(Gtk.Button(label="New branch…", action_name="win.new-branch",
                                                  tooltip_text="A new branch from a local branch"))
-        self._right_menu = Gtk.MenuButton(icon_name="view-more-symbolic", css_classes=["flat"],
-                                          tooltip_text="More branch actions")
-        self._right_menu.update_property([Gtk.AccessibleProperty.LABEL], ["More branch actions"])
-        self._right.add_header_widget(self._right_menu)
+        self._delete_menu = delete_menu_button("Delete one of the other local branches (never the current one)")
         self._source_menu = Gtk.MenuButton(icon_name="view-more-symbolic", css_classes=["flat"],
                                            tooltip_text="Actions on this local branch", visible=False)
         self._source_menu.update_property([Gtk.AccessibleProperty.LABEL], ["Actions on this local branch"])
@@ -203,6 +203,7 @@ class BranchesPage(Adw.Bin):
                                                              "branches, in a window of its own")
         explore.connect("clicked", lambda *_: self.emit("explore-requested", "", ""))
         options.append(explore)
+        options.append(self._delete_menu)
         self._status = Gtk.Label(xalign=0, hexpand=True, css_classes=["caption", "dim-label"])
         options.append(self._status)
         page.append(options)
@@ -639,16 +640,8 @@ class BranchesPage(Adw.Bin):
         if key == self._menu_key:
             return
         self._menu_key = key
-        delete = Gio.Menu()
-        for name in deletable:
-            item = Gio.MenuItem.new(name, None)
-            item.set_action_and_target_value("win.delete-branch", GLib.Variant("s", name))
-            delete.append_item(item)
-        if not deletable:
-            delete.append("No branch to delete (not the current or a protected one)", None)
-        menu = Gio.Menu()
-        menu.append_submenu("Delete branch", delete)
-        self._right_menu.set_menu_model(menu)
+        self._delete_menu.set_menu_model(
+            delete_menu(deletable, "No branch to delete (not the current or a protected one)"))
 
         self._source_menu.set_visible(local_source is not None)
         if local_source is not None:

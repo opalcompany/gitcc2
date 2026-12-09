@@ -45,6 +45,18 @@ def fit_window(width: int, height: int, monitor: tuple[int, int] | None) -> tupl
     return max(width, MIN_WINDOW[0]), max(height, MIN_WINDOW[1])
 
 
+WIDE_DIALOG = 720  # a wide confirmation (owner, 2026-12-09: Delete branch… read too little)
+DIALOG_MARGIN = 48  # room around a dialog inside its window
+
+
+def wide_dialog_width(window_width: int) -> int:
+    """Width (px) of the extra part of a wide Adw.AlertDialog: WIDE_DIALOG, less in a
+    window too narrow for it; WIDE_DIALOG while the window has no width yet (0)."""
+    if window_width <= 0:
+        return WIDE_DIALOG
+    return max(0, min(WIDE_DIALOG, window_width - DIALOG_MARGIN))
+
+
 def grid_cells(widest: int, available: int, spacing: int) -> tuple[int, int]:
     """A grid of equal cells (wrap_box.WrapBox(grid=True), owner 2026-12-08: the
     group Push page's cards in fixed rows and columns): as many columns of at least

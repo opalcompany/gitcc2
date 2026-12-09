@@ -15,6 +15,7 @@ from gitcc.git.models import FileChange, Operation, RemoteInfo, RepoState
 from gitcc.git.push_plan import plan_push
 from gitcc.git.runner import redact
 from gitcc.git.urls import AMBIGUOUS, CREDENTIALS_ADVICE, blocked_message, blocked_protocol, has_credentials
+from gitcc.widgets.branch_css import distance_css_class
 
 # Status letter -> word, in the order the totals line lists them.
 _STATUS_WORDS = (
@@ -495,6 +496,55 @@ def protected_distance(items: Iterable[tuple[str, int, int]]) -> list[tuple[str,
     usability); "fully merged" when it has nothing the other lacks."""
     return [(name, f"↑{ahead} only here · ↓{behind} only there" + (" · fully merged" if not ahead else ""))
             for name, ahead, behind in items]
+
+
+def distance_tone(ahead: int, behind: int) -> str:
+    """The color of a Delete branch… row comparing the branch with another (owner,
+    2026-12-09): "ahead" with commits only here (also when behind too: that is the
+    case to look at), "merged" when both are the same commit, "behind" when it is
+    merged but the other has more ([colors.distance], branch_css.distance_css_class)."""
+    if ahead:
+        return "ahead"
+    return "behind" if behind else "merged"
+
+
+def distance_rows(protected: Sequence[tuple[str, int, int]], note: str = "") -> list[tuple[str, str, str]]:
+    """The rows of protected_distance with their color (dialogs.item_list): "name"
+    and its words, or "name: words" with `note` on the right (group mode)."""
+    rows = []
+    for (name, ahead, behind), (_name, words) in zip(protected, protected_distance(protected)):
+        css = distance_css_class(distance_tone(ahead, behind))
+        rows.append((f"{name}: {words}", note, css) if note else (name, words, css))
+    return rows
+
+
+def upstream_row(plan) -> tuple[str, str, str]:
+    """A project's remote branch row in the group Delete branch dialog, colored as
+    distance_tone (in sync = merged)."""
+    sync = "in sync" if plan.in_sync else f"not in sync (↑{plan.upstream_ahead} ↓{plan.upstream_behind})"
+    tone = "merged" if plan.in_sync else distance_tone(plan.upstream_ahead, plan.upstream_behind)
+    return f"{plan.upstream}: {sync}", "remote branch", distance_css_class(tone)
+
+
+def delete_project_summary(plan, new_urls: int, offered: bool) -> tuple[str, bool]:
+    """The one line of a project's row in the group Delete branch dialog, folded
+    (owner, 2026-12-09: with many protected branches the lists were hard to read),
+    and whether the row needs attention: commits lost, or a push URL not seen
+    before (the remote deletion goes there). `plan`: its DeletePlan; `new_urls`: how
+    many of its push URLs are new; `offered`: the remote deletion is offered."""
+    parts = []
+    if plan.upstream_oid is not None:
+        parts.append(f"{plan.upstream} in sync" if plan.in_sync
+                     else f"{plan.upstream} not in sync (↑{plan.upstream_ahead} ↓{plan.upstream_behind})")
+    else:
+        parts.append("no remote branch")
+    parts.append(f"{plural(len(plan.unique), 'commit')} only here, lost" if plan.unique else "nothing lost")
+    if plan.protected:
+        merged = sum(1 for _name, ahead, _behind in plan.protected if not ahead)
+        parts.append(f"merged into {merged} of {plural(len(plan.protected), 'protected branch', 'protected branches')}")
+    if offered and plan.push_urls:
+        parts.append(plural(len(plan.push_urls), "push URL") + (f" ({new_urls} new)" if new_urls else ""))
+    return " · ".join(parts), bool(plan.unique) or (offered and new_urls > 0)
 
 
 def group_undone(exc) -> tuple[str, str, list[tuple[str, str]]]:

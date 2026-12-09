@@ -1845,7 +1845,7 @@ class MainWindow(Adw.ApplicationWindow):
             commits.append(f"(and older ones: more than {len(plan.unique)})")
         reflog = dialogs.note(summaries.reflog_note())
         distance = dialogs.titled_list("Compared with the protected branches",
-                                       summaries.protected_distance(plan.protected)) if plan.protected else None
+                                       summaries.distance_rows(plan.protected)) if plan.protected else None
         both = plan.in_sync and plan.remote_refused is None
         parts: list[Gtk.Widget | None] = []
         if plan.upstream_oid is not None and not plan.in_sync:
@@ -1902,7 +1902,7 @@ class MainWindow(Adw.ApplicationWindow):
             if self.repo is repo:
                 self._run(lambda: self._delete_branch(repo, plan, response == "both"))
 
-        dialogs.choose(self, heading, body, actions, delete, dialogs.stack(*parts))
+        dialogs.choose(self, heading, body, actions, delete, dialogs.stack(*parts), wide=True)
 
     async def _confirm_group_delete(self, group: GroupRepo, name: str) -> None:
         """Delete branch… in group mode (3c): in every project that has it, the rules
@@ -1920,16 +1920,19 @@ class MainWindow(Adw.ApplicationWindow):
         for label, plan in plans:
             items: list = []
             if plan.upstream_oid is not None:
-                sync = "in sync" if plan.in_sync else f"not in sync (↑{plan.upstream_ahead} ↓{plan.upstream_behind})"
-                items.append((f"{plan.upstream}: {sync}", "remote branch"))
+                items.append(summaries.upstream_row(plan))
             items += [(f"{c.short} {c.summary}", "only here, lost") for c in plan.unique]
-            items += [(f"{name}: {words}", "protected branch")
-                      for name, words in summaries.protected_distance(plan.protected)]
+            items += summaries.distance_rows(plan.protected, "protected branch")
+            new: tuple[str, ...] = ()
             if offered:
                 known = self.settings.known_push_urls(group.member(label).root, plan.remote) if plan.remote else None
                 new = new_destinations(known, plan.push_urls)
                 items += [(u, "new push URL" if u in new else "push URL") for u in plan.push_urls]
-            parts.append(dialogs.titled_list(label, items or [("nothing lost", "")], monospace=False))
+            # Folded per project (owner, 2026-12-09); open from the start where commits
+            # are lost or a push URL is new: those are never hidden behind a click.
+            summary, attention = summaries.delete_project_summary(plan, len(new), offered)
+            parts.append(dialogs.folded_list(label, summary, items or [("nothing lost", "")],
+                                             expanded=attention, warning=attention, monospace=False))
         if missing:
             parts.append(dialogs.note(f"Not in {', '.join(missing)}: nothing to delete there."))
         if not offered and any(p.upstream_oid is not None for _l, p in plans):
@@ -1955,7 +1958,7 @@ class MainWindow(Adw.ApplicationWindow):
             ("Some commits exist only on this branch: they are listed. " if lost_any else "")
             + ("Its remote branches are in sync: delete only the local branches, or the remote ones too?"
                if offered else "Only the local branches are deleted; if one fails, the others come back."),
-            actions, delete, dialogs.stack(*parts))
+            actions, delete, dialogs.stack(*parts), wide=True)
 
     async def _group_delete(self, group: GroupRepo, name: str, plans, with_remote: bool) -> None:
         try:

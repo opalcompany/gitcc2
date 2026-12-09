@@ -14,9 +14,13 @@ from pathlib import Path
 
 from gi.repository import Adw, Gio, GLib, Gtk, Pango
 
+from gitcc.widgets import layout
+
 LIST_HEIGHT = 240  # the list scrolls above this
 
-Item = str | tuple[str, str]  # text, or (text, note shown dimmed on the right)
+# text, or (text, note shown dimmed on the right), or (text, note, CSS class of the
+# row: a tint whose meaning the text says too, e.g. branch_css.distance_css_class)
+Item = str | tuple[str, str] | tuple[str, str, str]
 
 
 def item_list(items: Sequence[Item], monospace: bool = True) -> Gtk.Widget:
@@ -24,7 +28,7 @@ def item_list(items: Sequence[Item], monospace: bool = True) -> Gtk.Widget:
     Texts are selectable (paths and URLs can be copied) and never markup."""
     rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
     for item in items:
-        text, note = item if isinstance(item, tuple) else (item, "")
+        text, note, tone = (item + ("",))[:3] if isinstance(item, tuple) else (item, "", "")
         row = Gtk.Box(spacing=12, margin_start=12, margin_end=12, margin_top=6, margin_bottom=6)
         label = Gtk.Label(label=text, xalign=0, hexpand=True, wrap=True, selectable=True,
                           wrap_mode=Pango.WrapMode.WORD_CHAR)
@@ -33,7 +37,7 @@ def item_list(items: Sequence[Item], monospace: bool = True) -> Gtk.Widget:
         row.append(label)
         if note:
             row.append(Gtk.Label(label=note, valign=Gtk.Align.START, css_classes=["caption", "dim-label"]))
-        rows.append(Gtk.ListBoxRow(child=row, activatable=False))
+        rows.append(Gtk.ListBoxRow(child=row, activatable=False, css_classes=[tone] if tone else []))
     return Gtk.ScrolledWindow(child=rows, hscrollbar_policy=Gtk.PolicyType.NEVER,
                               propagate_natural_height=True, max_content_height=LIST_HEIGHT)
 
@@ -68,6 +72,26 @@ def titled(title: str, child: Gtk.Widget) -> Gtk.Widget:
 
 def titled_list(title: str, items: Sequence[Item], monospace: bool = True) -> Gtk.Widget:
     return titled(title, item_list(items, monospace))
+
+
+def folded_list(title: str, summary: str, items: Sequence[Item], expanded: bool = False,
+                warning: bool = False, monospace: bool = True) -> Gtk.Widget:
+    """A list under a row that opens it (group Delete branch, owner 2026-12-09: one
+    row per project): `title` and the one-line `summary` say what the list holds;
+    every item is in the list, nothing left out. A row that needs attention
+    (`warning`, with its icon) should start `expanded`."""
+    head = Gtk.Box(spacing=6)
+    if warning:
+        head.append(Gtk.Image(icon_name="dialog-warning-symbolic", valign=Gtk.Align.START,
+                              css_classes=["warning"]))
+    texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    texts.append(Gtk.Label(label=title, xalign=0, wrap=True, css_classes=["heading"]))
+    texts.append(Gtk.Label(label=summary, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
+                           css_classes=["caption", "warning" if warning else "dim-label"]))
+    head.append(texts)
+    expander = Gtk.Expander(label_widget=head, expanded=expanded, child=item_list(items, monospace))
+    expander.update_property([Gtk.AccessibleProperty.LABEL], [f"{title}: {summary}"])
+    return expander
 
 
 def explanation(text: str, title: str = "Why this matters") -> Gtk.Widget:
@@ -114,15 +138,21 @@ Action = tuple[str, str, Adw.ResponseAppearance]  # response id, label, look
 def choose(parent: Gtk.Widget, heading: str, body: str, actions: Sequence[Action],
            on_choice: Callable[[str], object], *parts: Gtk.Widget | None,
            default: str = "cancel", on_cancel: Callable[[], object] | None = None,
-           cancel_label: str = "Cancel") -> Adw.AlertDialog:
+           cancel_label: str = "Cancel", wide: bool = False) -> Adw.AlertDialog:
     """Cancel, then the `actions` in their order. Cancel is the close response (Esc)
     and the default unless `default` names an action. `on_choice` gets the chosen
     action's id; `on_cancel` runs for every other answer (Cancel, Esc).
-    `cancel_label` words Cancel as what it keeps ("Keep them off")."""
+    `cancel_label` words Cancel as what it keeps ("Keep them off"). `wide`: the
+    parts get layout.WIDE_DIALOG px (less in a narrow window), for long lines such
+    as commits and commands (libadwaita 1.5 has no prefer-wide-layout)."""
     dialog = Adw.AlertDialog(heading=heading, body=body)
     shown = [p for p in parts if p is not None]
     if shown:
-        dialog.set_extra_child(shown[0] if len(shown) == 1 else stack(*shown))
+        extra = shown[0] if len(shown) == 1 else stack(*shown)
+        if wide:
+            root = parent.get_root()
+            extra.set_size_request(layout.wide_dialog_width(root.get_width() if root else 0), -1)
+        dialog.set_extra_child(extra)
     dialog.add_response("cancel", cancel_label)
     for action_id, label, appearance in actions:
         dialog.add_response(action_id, label)

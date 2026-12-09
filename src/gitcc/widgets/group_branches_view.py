@@ -8,12 +8,12 @@ sub-steps", approved 2026-12-04): the group behaves like one repository.
                       choosing one switches every project, all or nothing)
                       each lists the commits of every project, newest first, with
                       the project's label; then the common history, dimmed
-    options           "Only differences"
+    options           "Only differences", Explore…, Delete a branch… ▾
     action bar        "Merge [source] → into [branch] in 3 projects · mode", the dry
                       run of every project (step 3b), the command, [Overwrite with
                       <remote>/<branch>…] [Merge in n projects… ▾]; all or nothing:
                       conflicts expected anywhere keep Merge off (merge that project
-                      alone first). New branch… and ⋮ Delete branch (step 3c) act on
+                      alone first). New branch… and Delete a branch… (step 3c) act on
                       every project, through the window's win.* actions.
 
 The view only reports requests; the window confirms and runs.
@@ -45,6 +45,7 @@ from gitcc.widgets.branch_style import branch_dropdown, noted_factory
 from gitcc.widgets.branch_css import BranchKind
 from gitcc.widgets.branch_panels import CommitPanel, align_lists, fill_sides
 from gitcc.widgets.branch_style import STATEMENT, Chip, Dim, Sentence, set_group_tint
+from gitcc.widgets.delete_menu import delete_menu, delete_menu_button
 from gitcc.widgets.dry_run_line import DryRunLine
 from gitcc.widgets.warning_line import WarningLine
 
@@ -105,15 +106,14 @@ class GroupBranchesView(Gtk.Box):
                                                                      commit.oid))
         self._right.set_on_activate(lambda commit, project: self.emit("explore-requested", "right", project or "",
                                                                       commit.oid))
-        # Step 3c: New branch… and ⋮ Delete branch ▸, in every project (win.* actions,
-        # which act on the group in group mode).
+        # Step 3c: New branch… here and Delete a branch… under the panels (owner,
+        # 2026-12-09: not in the group branch's header), in every project (win.*
+        # actions, which act on the group in group mode).
         self._right.add_header_widget(Gtk.Button(label="New branch…", action_name="win.new-branch",
                                                  tooltip_text="A new branch in every project, from a local "
                                                               "branch every project has"))
-        self._right_menu = Gtk.MenuButton(icon_name="view-more-symbolic", css_classes=["flat"],
-                                          tooltip_text="More branch actions")
-        self._right_menu.update_property([Gtk.AccessibleProperty.LABEL], ["More branch actions"])
-        self._right.add_header_widget(self._right_menu)
+        self._delete_menu = delete_menu_button("Delete one of the other local branches in every project that "
+                                               "has it (never the group's branch)")
         self._source_menu = Gtk.MenuButton(icon_name="view-more-symbolic", css_classes=["flat"], visible=False,
                                            tooltip_text="Actions on this local branch, in every project")
         self._source_menu.update_property([Gtk.AccessibleProperty.LABEL], ["Actions on this local branch"])
@@ -145,6 +145,7 @@ class GroupBranchesView(Gtk.Box):
                                                              "project, in a window of their own")
         explore.connect("clicked", lambda *_: self.emit("explore-requested", "", "", ""))
         options.append(explore)
+        options.append(self._delete_menu)
         self._status = Gtk.Label(xalign=0, hexpand=True, wrap=True, css_classes=["caption", "dim-label"])
         options.append(self._status)
         self.append(options)
@@ -486,16 +487,8 @@ class GroupBranchesView(Gtk.Box):
         if key == self._menu_key:
             return
         self._menu_key = key
-        delete = Gio.Menu()
-        for name in deletable:
-            item = Gio.MenuItem.new(name, None)
-            item.set_action_and_target_value("win.delete-branch", GLib.Variant("s", name))
-            delete.append_item(item)
-        if not deletable:
-            delete.append("No branch to delete (not the group's or a protected one)", None)
-        menu = Gio.Menu()
-        menu.append_submenu("Delete branch", delete)
-        self._right_menu.set_menu_model(menu)
+        self._delete_menu.set_menu_model(
+            delete_menu(deletable, "No branch to delete (not the group's or a protected one)"))
         self._source_menu.set_visible(bool(local_source))
         if local_source:
             source_menu = Gio.Menu()

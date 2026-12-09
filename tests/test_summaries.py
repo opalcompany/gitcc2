@@ -125,6 +125,70 @@ def test_data_loss_confirmations_use_the_helpers():
         assert "default_action" not in body and "default=" not in body, name
 
 
+def test_delete_branch_dialogs_are_wide():
+    """The Delete branch… confirmations (one repository and group) list commits,
+    push URLs and commands: in the narrow default dialog the owner could read too
+    little to decide (2026-12-09), so they ask dialogs.choose for the wide layout."""
+    import re
+    source = (Path(summaries.__file__).parents[1] / "window.py").read_text(encoding="utf-8")
+    for name in ("_confirm_delete_branch", "_confirm_group_delete"):
+        start = re.search(rf"\n    (async )?def {name}\(", source).start()
+        end = re.search(r"\n    (async )?def ", source[start + 1:]).start() + start + 1
+        assert "wide=True" in source[start:end], name
+
+
+def test_delete_a_branch_is_not_in_the_current_branch_header():
+    """Delete a branch… sat as a ⋮ in the current branch's panel header, which read
+    as "delete the current branch" (owner, 2026-12-09; gitcc never deletes it). It is
+    now a button of its own in the row under the panels, in both Branches views, and
+    the right panel's header holds no delete menu."""
+    root = Path(summaries.__file__).parent
+    for name in ("branches_page.py", "group_branches_view.py"):
+        source = (root / name).read_text(encoding="utf-8")
+        assert "options.append(self._delete_menu)" in source, name
+        assert "self._right.add_header_widget(self._delete_menu" not in source, name
+        assert "_right_menu" not in source, name
+        assert 'append_submenu("Delete branch"' not in source, name
+
+
+def test_group_delete_rows_summarize_and_flag_what_matters():
+    """The group Delete branch dialog folds each project into one line (owner,
+    2026-12-09). The line must still say the upstream's state, what is lost and how
+    many protected branches have it; a project losing commits or with a new push URL
+    is flagged, so the dialog opens it (a fold must never hide lost work or a new
+    destination)."""
+    from gitcc.git.models import DeletePlan, LogEntry
+    tip = "a" * 40
+    lost = (LogEntry("b" * 40, "bbbbbbb", "wip", "Ann", 0),)
+    plan = DeletePlan("feature", tip, "origin/feature", (), False, False, remote="origin",
+                      remote_branch="feature", upstream_oid=tip,
+                      protected=(("main", 0, 3), ("develop", 2, 0)), push_urls=("git@h:r.git",))
+    text, attention = summaries.delete_project_summary(plan, 0, True)
+    assert text == "origin/feature in sync · nothing lost · merged into 1 of 2 protected branches · 1 push URL"
+    assert not attention
+    assert summaries.delete_project_summary(plan, 1, True) == (
+        "origin/feature in sync · nothing lost · merged into 1 of 2 protected branches · 1 push URL (1 new)", True)
+    assert summaries.delete_project_summary(plan, 1, False)[1] is False  # no remote deletion: URL not used
+    behind = replace(plan, upstream_oid="c" * 40, upstream_ahead=1, upstream_behind=2, unique=lost, protected=())
+    text, attention = summaries.delete_project_summary(behind, 0, False)
+    assert text == "origin/feature not in sync (↑1 ↓2) · 1 commit only here, lost"
+    assert attention
+    alone = replace(plan, upstream=None, upstream_oid=None, protected=())
+    assert summaries.delete_project_summary(alone, 0, False) == ("no remote branch · nothing lost", False)
+
+
+def test_group_delete_dialog_folds_projects_but_opens_the_flagged_ones():
+    """The folded project rows of the group Delete branch dialog start open where
+    the summary flags them (commits lost, new push URL): never hidden behind a
+    click (§3: a new destination is confirmed; work lost is shown first)."""
+    import re
+    source = (Path(summaries.__file__).parents[1] / "window.py").read_text(encoding="utf-8")
+    start = re.search(r"\n    async def _confirm_group_delete\(", source).start()
+    body = source[start:re.search(r"\n    (async )?def ", source[start + 1:]).start() + start + 1]
+    assert "summaries.delete_project_summary(" in body
+    assert "dialogs.folded_list(" in body and "expanded=attention" in body
+
+
 def test_security_confirmations_use_the_helpers():
     """The §3 confirmations (files from another folder, programs, Hooks and LFS, https,
     sensitive files when staging a folder and when pushing, new push URLs, push to

@@ -206,6 +206,23 @@ def _sync_rules(config: Config, dark: bool) -> list[str]:
     ]
 
 
+# Delete branch… rows (owner, 2026-12-09): a tint of [colors.distance] behind each
+# row that compares the branch with a protected branch or its upstream; the words
+# ("↑2 only here", "fully merged") stay (never color alone). Same alpha as the pills.
+DISTANCES = ("merged", "behind", "ahead")
+
+
+def distance_css_class(tone: str) -> str:
+    """summaries.distance_tone -> its CSS class."""
+    return f"gitcc-distance-{tone}"
+
+
+def _distance_rules(config: Config, dark: bool) -> list[str]:
+    # ".boxed-list > row" too: the theme's own row background must not win over it.
+    return [f".boxed-list > row.{distance_css_class(tone)}, row.{distance_css_class(tone)} {{ background-color: "
+            f"{_rgba(config.color(f'distance.{tone}', dark), SYNC_ALPHA[dark])}; }}\n" for tone in DISTANCES]
+
+
 # The diff pane (owner, 2026-12-08): alpha of [colors.diff] behind a removed or
 # added line, and behind its changed words (drawn on top of the line's tint).
 DIFF_ALPHA = {"line": {False: 0.12, True: 0.18}, "word": {False: 0.35, True: 0.32}}
@@ -343,6 +360,7 @@ def branch_css(config: Config, dark: bool) -> str:
     rules += _file_rules(config, dark, tint)
     rules += [f".gitcc-author-{i} {{ color: {author_color(config, dark, i)}; }}\n" for i in range(AUTHOR_COLORS)]
     rules += _sync_rules(config, dark)
+    rules += _distance_rules(config, dark)
     if tint:
         rules += _page_rules(config, dark, tint)
     return "".join(rules)
