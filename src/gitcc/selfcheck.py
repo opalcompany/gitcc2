@@ -1,0 +1,186 @@
+"""Startup self-check: dependencies and versions, before the window is built.
+See CLAUDE.md §4.14.
+
+If something is missing or too old, one clear message names the component, the
+version found, the version needed and the install command for this platform, and
+gitcc exits, instead of failing later with a confusing error (e.g. a raw git error
+from `merge-tree --write-tree` on Apple's Git, which is older than 2.40).
+
+The message always goes to the terminal; it is also shown in a small GTK window
+when GTK itself can be loaded. If libadwaita or GTK cannot be loaded at all, the
+terminal is the only place for it.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from gitcc import system
+
+MIN_GIT = (2, 40)
+MIN_GTK = (4, 14)
+MIN_ADW = (1, 5)
+
+# (GI namespace, version, component name for messages, minimum shown to the user)
+LIBRARIES = (
+    ("Gtk", "4.0", "GTK", "4.14"),
+    ("Adw", "1", "libadwaita", "1.5"),
+    ("GtkSource", "5", "GtkSourceView", "5"),
+)
+
+
+@dataclass(frozen=True)
+class Failure:
+    component: str
+    found: str  # e.g. "2.39.5", "not installed"
+    needed: str  # e.g. "2.40 or newer"
+    hint: str  # install command / advice for this platform
+
+    def __str__(self) -> str:
+        return f"{self.component}: found {self.found}, needed {self.needed}.\n    {self.hint}"
+
+
+def _shown(version: tuple[int, ...]) -> str:
+    return ".".join(str(n) for n in version)
+
+
+def parse_git_version(text: str) -> tuple[int, ...] | None:
+    """"git version 2.43.0" -> (2, 43, 0); also "git version 2.39.5 (Apple Git-154)"."""
+    match = re.search(r"git version (\d+)\.(\d+)(?:\.(\d+))?", text)
+    if not match:
+        return None
+    return tuple(int(n) for n in match.groups() if n is not None)
+
+
+def check_git_version(text: str | None, system_name: str | None = None) -> Failure | None:
+    """`text`: output of `git --version`, None if git could not be run."""
+    needed = f"{_shown(MIN_GIT)} or newer"
+    hint = system.install_hint("git", system_name)
+    if text is None:
+        return Failure("Git", "not installed (no git in PATH)", needed, hint)
+    version = parse_git_version(text)
+    if version is None:
+        return Failure("Git", f"an unknown version ({text.strip()!r})", needed, hint)
+    if version[:2] < MIN_GIT:
+        return Failure("Git", _shown(version), needed, hint)
+    return None
+
+
+def check_library_versions(gtk: tuple[int, int], adw: tuple[int, int],
+                           system_name: str | None = None) -> list[Failure]:
+    """GTK and libadwaita versions as reported by their version functions."""
+    failures = []
+    for component, found, minimum in (("GTK", gtk, MIN_GTK), ("libadwaita", adw, MIN_ADW)):
+        if found < minimum:
+            failures.append(Failure(component, _shown(found), f"{_shown(minimum)} or newer",
+                                    system.install_hint(component, system_name)))
+    return failures
+
+
+def git_version_output() -> str | None:
+    """`git --version`, run like every other git call: argument list, no terminal,
+    stdin from /dev/null, cleaned environment. None if git cannot be started."""
+    try:
+        from gitcc.git.runner import clean_environment
+        env = clean_environment(os.environ)
+    except ImportError:  # PyGObject missing: already reported; `git --version` is harmless
+        env = dict(os.environ)
+    try:
+        result = subprocess.run(
+            ["git", "--version"], capture_output=True, text=True, timeout=15,
+            stdin=subprocess.DEVNULL, env={**env, "LC_ALL": "C"},
+            **system.subprocess_options(),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def load_libraries() -> tuple[list[Failure], bool]:
+    """Select and load GTK 4, libadwaita 1 and GtkSourceView 5 (gi.require_version),
+    then check their versions. Returns (failures, gtk_usable): with gtk_usable
+    False no GTK window can show the message."""
+    try:
+        import gi
+    except ImportError:
+        return [Failure("PyGObject", "not installed", "3.50 or newer",
+                        "Run `uv sync` in the project folder.")], False
+    failures = []
+    for namespace, version, component, minimum in LIBRARIES:
+        try:
+            gi.require_version(namespace, version)
+        except ValueError:
+            failures.append(Failure(component, "not installed", f"{minimum} or newer",
+                                    system.install_hint(component)))
+    if failures:
+        gtk_usable = not any(f.component in ("GTK", "libadwaita") for f in failures)
+        return failures, gtk_usable
+    try:
+        from gi.repository import Adw, Gtk, GtkSource  # noqa: F401
+    except ImportError as exc:
+        return [Failure("GTK libraries", f"a loading error ({exc})", "a working installation",
+                        system.install_hint("libadwaita"))], False
+    gtk = (Gtk.get_major_version(), Gtk.get_minor_version())
+    adw = (Adw.get_major_version(), Adw.get_minor_version())
+    return check_library_versions(gtk, adw), True
+
+
+def run(git_output: Callable[[], str | None] = git_version_output) -> bool:
+    """True when everything is fine; otherwise reports and returns False."""
+    if system.platform() == system.OTHER:
+        _report([Failure("Operating system", system.platform_name(), "Linux or macOS",
+                         "gitcc does not support this system (Windows is not supported).")], False)
+        return False
+    failures, gtk_usable = load_libraries()
+    git = check_git_version(git_output())
+    if git is not None:
+        failures.append(git)
+    if failures:
+        _report(failures, gtk_usable)
+        return False
+    return True
+
+
+def _message(failures: list[Failure]) -> str:
+    lines = "\n".join(f"• {f}" for f in failures)
+    return f"gitcc cannot start: some components are missing or too old.\n\n{lines}"
+
+
+def _report(failures: list[Failure], gtk_usable: bool) -> None:
+    message = _message(failures)
+    print(message, file=sys.stderr)
+    if gtk_usable:
+        try:
+            _show_window(message)
+        except Exception:  # noqa: BLE001 - the terminal message is already out
+            pass
+
+
+def _show_window(message: str) -> None:
+    """A plain GTK window (no libadwaita API, which may be the problem)."""
+    from gi.repository import Gio, Gtk
+
+    if not Gtk.init_check():  # no display (e.g. ssh): the terminal message is enough
+        return
+    app = Gtk.Application(flags=Gio.ApplicationFlags.NON_UNIQUE)
+
+    def activate(app: Gtk.Application) -> None:
+        window = Gtk.ApplicationWindow(application=app, title="gitcc cannot start",
+                                       default_width=560)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18,
+                      margin_bottom=18, margin_start=18, margin_end=18)
+        label = Gtk.Label(label=message, wrap=True, selectable=True, xalign=0)
+        box.append(label)
+        close = Gtk.Button(label="Close", halign=Gtk.Align.END)
+        close.connect("clicked", lambda *_: window.close())
+        box.append(close)
+        window.set_child(box)
+        window.present()
+
+    app.connect("activate", activate)
+    app.run([])
