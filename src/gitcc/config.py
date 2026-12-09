@@ -243,7 +243,7 @@ SCHEMA: dict[str, tuple[Any, Check]] = {
     GROUP_PALETTE_KEY: (DEFAULT_GROUP_PALETTE, _palette_check),
     "sidebar.width": (420, _integer_range(220, 600)),
     "fetch.warning_hours": (24, _integer(1)),
-    "console.show_queries": (True, _boolean),  # owner, 2026-12-08: on by default
+    "console.show_queries": (False, _boolean),  # owner, 2026-12-09: off, the actions stand out
     "console.max_records": (2000, _integer(1)),
     "console.history_max_mb": (5, _integer(1)),
     "console.history_keep_lines": (100, _integer(1)),
@@ -364,7 +364,8 @@ width = 420             # width of the repositories sidebar in px (220–600); i
 warning_hours = 24     # "fetched … ago" turns into a warning after this
 
 [console]
-show_queries       = true    # initial state of "Show queries"
+show_queries       = false   # initial state of "Show queries" (queries are
+                             # still recorded, only hidden)
 max_records        = 2000    # commands kept in the console view
 history_max_mb     = 5       # rotate history.jsonl above this size
 history_keep_lines = 100     # first and last output lines saved per command

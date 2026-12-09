@@ -235,15 +235,20 @@ def test_type_pill_lights_up_exactly_its_files():
         assert "fill_type_pills(self._types, files, self._tree)" in (widgets / name).read_text(encoding="utf-8")
 
 
-def test_extension_summary_limits_and_sensitive_types():
-    """At most 8 types in the line, the rest counted ("n more types") and listed in
-    the tooltip; types matching the sensitive patterns are marked."""
-    from gitcc.git.push_plan import SUMMARY_TYPES, extension_summary
+def test_extension_summary_shows_every_type_and_marks_sensitive_ones():
+    """Every type is shown, the rarest too (owner, 2026-12-09: the one .sh that
+    slipped in among many .py files is exactly the one to see; a "+ n more types"
+    hid it, and could hide a lone .pem), most frequent first, all in the tooltip;
+    types matching the sensitive patterns are marked."""
+    from gitcc.git.push_plan import extension_summary
 
-    many = _changes(*((f"f.e{i}", "A") for i in range(10)), ("k.pem", "A"), (".env", "H"),
-                    ("id_rsa", "A"))
+    many = _changes(*((f"f{i}.py", "A") for i in range(5)), *((f"f.e{i}", "A") for i in range(10)),
+                    ("run.sh", "A"), ("k.pem", "A"), (".env", "H"), ("id_rsa", "A"))
     summary = extension_summary(many, ["*.pem", ".env", "id_rsa", "*secret*"])
-    assert len(summary.shown) == SUMMARY_TYPES and summary.more == len(summary.types) - SUMMARY_TYPES
+    labels = [t.label for t in summary.types]
+    assert labels[0] == ".py" and {".sh", ".pem", ".env", "without extension"} <= set(labels)
+    assert len(labels) == 15 and not hasattr(summary, "more")  # .py, 10 .eN, .sh, .pem, .env, none
+    assert all(f"1 {label}" in summary.tooltip() for label in (".sh", ".pem"))
     sensitive = {t.label for t in summary.types if t.sensitive}
     assert sensitive == {".pem", ".env"}  # "without extension" is never a sensitive type
     assert "(may hold secrets)" in summary.tooltip()

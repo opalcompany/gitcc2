@@ -330,6 +330,23 @@ def test_tint_classes_for_branches_groups_and_strip():
     assert group_css_class("a") != group_css_class("b")
 
 
+def test_strip_in_group_mode():
+    """Group mode must not be missed (owner, 2026-12-09: an action there touches every
+    project): the strip under the header bar takes the group's own color, solid, and
+    is twice as tall; each palette entry has its class (a valid CSS name, whatever the
+    name), written after the current branch's strip so it wins."""
+    from gitcc.widgets.branch_css import STRIP_GROUP, strip_css_class
+    cfg, _ = config.parse('[colors.groups]\n"my group ✓" = "#123456"\n')
+    for dark in (False, True):
+        css = branch_css(cfg, dark)
+        rule = f".gitcc-strip.{strip_css_class('my group ✓')} {{ background-color: #123456; }}"
+        assert rule in css
+        assert css.index(rule) > css.index(f".gitcc-strip {{ background-color: {cfg.color('current', dark)}; }}")
+        assert f".gitcc-strip.{STRIP_GROUP} {{ min-height: 6px; }}" in css
+    assert re.fullmatch(r"[a-z0-9-]+", strip_css_class("my group ✓"))
+    assert strip_css_class("my group ✓") != group_css_class("my group ✓")
+
+
 def test_page_tints_by_direction():
     """Commit and Push are told apart at a glance (owner, 2026-12-08): the Commit page
     is tinted in the current branch's color, the Push page in the remote's; inside a
@@ -484,14 +501,15 @@ def test_file_kind_colors(dark: bool):
 
 
 def test_defaults_of_2026_12_08(tmp_path: Path):
-    """Owner's defaults (2026-12-08): "Show queries" on; the console open at every
-    start and folders collapsed in every tree, so neither is remembered: the old
-    keys are dropped when settings.json is read (they listed folder names of the
-    user's repositories); every tree starts collapsed (no automatic expanding)."""
+    """Owner's defaults (2026-12-08): the console open at every start and folders
+    collapsed in every tree, so neither is remembered: the old keys are dropped when
+    settings.json is read (they listed folder names of the user's repositories);
+    every tree starts collapsed (no automatic expanding). "Show queries" starts off
+    (owner, 2026-12-09: the actions got lost among the refresh queries)."""
     import json
 
     from gitcc.settings import Settings
-    assert config.DEFAULTS["console.show_queries"] is True
+    assert config.DEFAULTS["console.show_queries"] is False
     assert "console_expanded" not in SETTINGS_DEFAULTS and "expanded_folders" not in SETTINGS_DEFAULTS
     file = tmp_path / "settings.json"
     file.write_text(json.dumps({"expanded_folders": {"/r": ["secret-plans/"]}, "console_expanded": False,

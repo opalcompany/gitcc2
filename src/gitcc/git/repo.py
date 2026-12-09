@@ -491,6 +491,13 @@ class Repo(GObject.Object):
         self._refreshing = True
         self._refresh_task = asyncio.ensure_future(self._refresh_loop())
 
+    async def settled(self) -> None:
+        """Wait until no refresh runs or waits (owner, 2026-12-09: an action of the
+        window ends when the pages show its result). Never raises: a refresh's
+        failure is reported by its own "refresh-failed"."""
+        while self._refreshing and self._refresh_task is not None and not self._refresh_task.done():
+            await asyncio.wait({self._refresh_task})
+
     async def _refresh_loop(self) -> None:
         try:
             while True:

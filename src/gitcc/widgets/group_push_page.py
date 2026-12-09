@@ -24,9 +24,9 @@ from gitcc.widgets.change_tree import TreeItem, build_tree
 from gitcc.widgets.change_tree_view import ChangeTreeView
 from gitcc.widgets.commit_rows import CommitRow
 from gitcc.widgets.diff_view import DiffView
-from gitcc.widgets.push_page import fill_type_pills
 from gitcc.widgets.remote_picker import missing_remotes_text, update_group_remote_button
 from gitcc.widgets.status_stack import StatusStack
+from gitcc.widgets.type_pills import fill_type_pills, type_pills_box
 from gitcc.widgets.wrap_box import WrapBox
 
 # The project cards' texts at most this wide (characters), so several fit in a row.
@@ -77,7 +77,7 @@ class GroupPushPage(Adw.Bin):
         # one under the other took the whole page with many projects).
         self._rows = WrapBox(spacing=layout.INNER, row_spacing=layout.INNER, grid=True)
         self._header.append(self._rows)
-        self._types = WrapBox(spacing=6, row_spacing=4, visible=False, valign=Gtk.Align.START)
+        self._types = type_pills_box()
         self._header.append(self._types)
         page.append(self._header)
 
@@ -168,6 +168,10 @@ class GroupPushPage(Adw.Bin):
     def set_busy(self, busy: bool) -> None:
         self._busy = busy
         self._render()
+
+    @property
+    def busy(self) -> bool:
+        return self._busy
 
     # -- loading --------------------------------------------------------------------
 

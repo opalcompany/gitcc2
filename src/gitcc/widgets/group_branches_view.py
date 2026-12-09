@@ -347,6 +347,10 @@ class GroupBranchesView(Gtk.Box):
         self._busy = busy
         self._render_action()
 
+    @property
+    def busy(self) -> bool:
+        return self._busy
+
     def _render_action(self) -> None:
         group = self._group
         if group is None:

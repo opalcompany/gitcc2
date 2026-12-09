@@ -334,3 +334,26 @@ def test_staged_and_not_staged_boxes():
     assert number["rest-unchanged"] is None and number["rest-ignored"] is None
     assert box_counts(files, Filter(), read={Kind.UNCHANGED})["rest-unchanged"] == 1
     assert box_counts(files, replace(Filter(), text="a.py"), read=set())["done-modified"] == 1
+
+
+def test_closed_filters_summarize_the_ticked_boxes():
+    """The Filters grid starts closed (owner, 2026-12-09): its one line must still
+    say what is shown, so the summary lists every ticked box with files, in the
+    grid's order, and leaves out unticked boxes (their files are hidden, said by
+    "Showing n of m"), empty ones and kinds not read; the words name count, symbol
+    and state for screen readers."""
+    from gitcc.widgets.commit_filter import BOXES, box_counts, filter_of, ticked_counts, ticked_words
+    files = [FileChange("a.py", "M", ".", "ordinary"), FileChange("b.py", ".", "M", "ordinary"),
+             FileChange("c.py", ".", "M", "ordinary"), FileChange("n.txt", "?", "?", "untracked"),
+             FileChange("u.py", ".", ".", "unchanged")]
+    number = box_counts(files, Filter(), read={Kind.UNCHANGED})
+    items = ticked_counts(BOXES, Filter(), number)
+    assert [(box.key, n) for box, n in items] == [("todo-modified", 2), ("todo-untracked", 1),
+                                                   ("done-modified", 1)]
+    assert ticked_words(items) == ("2 Modified (M), to work on; 1 New (?), to work on; "
+                                   "1 Modified (M), ready to commit")
+    with_unchanged = filter_of(Filter(), BOXES, {"rest-unchanged"})
+    assert [(box.key, n) for box, n in ticked_counts(BOXES, with_unchanged, number)] == [("rest-unchanged", 1)]
+    not_read = box_counts(files, Filter(), read=set())
+    assert ticked_counts(BOXES, with_unchanged, not_read) == []
+    assert ticked_words([]) == "No files in the ticked boxes"

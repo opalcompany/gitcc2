@@ -142,7 +142,6 @@ def new_destinations(known: list[str] | tuple[str, ...] | None, urls: tuple[str,
 
 
 NO_EXTENSION = "without extension"
-SUMMARY_TYPES = 8  # types shown in the line; the rest in the tooltip
 
 
 @dataclass(frozen=True)
@@ -157,17 +156,10 @@ class ExtensionSummary:
     """The files a push sends, counted by type (CLAUDE.md §4.5, milestone 20)."""
 
     total: int  # files sent, deleted ones not included
-    types: tuple[TypeCount, ...]  # every type, most frequent first
+    types: tuple[TypeCount, ...]  # every type, most frequent first; every one is shown
+    # (owner, 2026-12-09: the one .sh that slipped in is the rarest type, so it
+    # must never be folded into "n more types"; the pills wrap onto more lines)
     deleted: int
-
-    @property
-    def shown(self) -> tuple[TypeCount, ...]:
-        return self.types[:SUMMARY_TYPES]
-
-    @property
-    def more(self) -> int:
-        """Types not in the line ("n more types")."""
-        return max(0, len(self.types) - SUMMARY_TYPES)
 
     def tooltip(self) -> str:
         """Every type, one per line."""

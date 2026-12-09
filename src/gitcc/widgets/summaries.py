@@ -389,16 +389,38 @@ class NextStep:
     action: str | None = None  # window action of the button, e.g. "win.show-push"
 
 
-def commit_empty_state(state: RepoState | None) -> NextStep:
-    """The Commit page's tree without changes (M4, F8): say what to do next. (Changes
-    hidden by the filters have their own state on the page: "No file matches the
-    filter", with Clear filter.)"""
-    ahead = state.compare_ahead if state is not None else None
+def commit_empty_state(state: RepoState | None, now: float | None = None) -> NextStep:
+    """The Commit page's tree without changes (M4, F8; owner, 2026-12-09: the page
+    seen first says the next step): commits to push → the Push page (also when there
+    are commits to pull: the Push page says so, with Pull); only commits to pull →
+    Pull; no remote → Add remote…; in step with the remote branch → when it was
+    fetched, with Fetch. Nothing but words while an operation is in progress, on a
+    detached HEAD or without commits. (Changes hidden by the filters have their own
+    state on the page: "No file matches the filter", with Clear filter.)"""
+    done = "Everything is committed"
+    if state is None:
+        return NextStep(done, "The files match the last commit.")
+    if state.head.unborn:
+        return NextStep("No files yet", "Add files to the repository's folder: they show up here, "
+                                        "ready for the first commit.")
+    if state.operation is not Operation.NONE or state.head.detached:
+        return NextStep(done, "The files match the last commit.")
+    ahead, behind, ref = state.compare_ahead, state.compare_behind, state.compare_ref
     if ahead:
-        return NextStep("Everything is committed",
-                        f"{plural(ahead, 'commit is', 'commits are')} not pushed yet.",
+        also = f" {ref} has {plural(behind, 'commit')} to pull too." if behind and ref else ""
+        return NextStep(done, f"{plural(ahead, 'commit is', 'commits are')} not pushed yet.{also}",
                         "Review and push", "win.show-push")
-    return NextStep("Everything is committed", "The files match the last commit.")
+    if not state.remotes:
+        return NextStep(done, "The repository has no remote yet: add one to push your commits.",
+                        "Add remote…", "win.add-remote")
+    if ref is None:  # the branch is not on the selected remote yet: a push creates it
+        remote = state.selected_remote or "the remote"
+        return NextStep(done, f"{state.head.head} is not on {remote} yet.", "Review and push", "win.show-push")
+    if behind:
+        return NextStep(done, f"{ref} has {plural(behind, 'commit')} you do not have yet.", "Pull", "win.pull")
+    fetched = (f"fetched {relative_time(state.last_fetch, now)}" if state.last_fetch is not None
+               else "never fetched")
+    return NextStep(done, f"In step with {ref} ({fetched}).", "Fetch", "win.fetch")
 
 
 def push_blocked_step(blocked: str, urls: tuple[str, ...]) -> NextStep:

@@ -330,6 +330,11 @@ class GroupRepo(GObject.Object):
         self._refreshing = True
         self._refresh_task = asyncio.ensure_future(self._refresh_loop())
 
+    async def settled(self) -> None:
+        """Wait until no refresh of the group runs or waits, like Repo.settled."""
+        while self._refreshing and self._refresh_task is not None and not self._refresh_task.done():
+            await asyncio.wait({self._refresh_task})
+
     async def _refresh_loop(self) -> None:
         try:
             while True:

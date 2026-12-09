@@ -3,16 +3,19 @@ above the two panels of the Commit and Files pages (owner, 2026-12-08: the whole
 width of the window). Nothing here talks to Git: the page reads the files and draws
 the tree.
 
-    Filters          Modified (M)  Deleted (D)  New (?)  Conflicts (U)  Added (A)  Renamed (R)  Unchanged (=)  Ignored (!)
+                     Modified (M)  Deleted (D)  New (?)  Conflicts (U)  Added (A)  Renamed (R)  Unchanged (=)  Ignored (!)
     To work on       ☑ ■ 12        ☑ ■ 2        ☑ ■ 5    ■ always
     Ready to commit  ☑ ■ 3         ☑ ■ 1                                ☑ ■ 1      ☑ ■ 0
     Everything else                                                                             ☐ ■            ☐ ■
-    ⌕ [name filter …                                              ]  Showing 41 of 340 · *.java   Clear
+    ▾ Filters  ⌕ [name filter …                                   ]  Showing 41 of 340 · *.java   Clear
 
 One row per state of work, one column per symbol a file row ends with (owner,
 2026-12-08: four rows, the three states and the name filter), a checkbox (with a
 square of its row color and its count) where the symbol can be in that state
-(commit_filter.BOXES).
+(commit_filter.BOXES). The grid starts closed (owner, 2026-12-09), only the last
+row shows, "Filters" carrying the ticked boxes' squares and counts:
+
+    ▸ Filters ■ 12 M  ■ 2 D  ■ 5 ?  ■ 3 M  ■ 1 A   ⌕ [name filter …    ]  Showing 23 of 340   Clear
 """
 
 from __future__ import annotations
@@ -39,6 +42,8 @@ from gitcc.widgets.commit_filter import (
     color_key,
     filter_of,
     showing_line,
+    ticked_counts,
+    ticked_words,
 )
 
 FILTER_DELAY_MS = 200  # the name filter applies while typing
@@ -84,11 +89,29 @@ class FilterBar(Gtk.Box):
         self.insert_action_group("filter", actions)
 
         # The grid scrolls sideways in a narrow window (the window can still shrink).
-        self.append(Gtk.ScrolledWindow(child=self._grid(start), vscrollbar_policy=Gtk.PolicyType.NEVER,
-                                       propagate_natural_height=True))
+        # Closed by default (owner, 2026-12-09: the height goes to the tree); not
+        # remembered between runs, like the filters.
+        self._revealer = Gtk.Revealer(
+            child=Gtk.ScrolledWindow(child=self._grid(start), vscrollbar_policy=Gtk.PolicyType.NEVER,
+                                     propagate_natural_height=True),
+            reveal_child=False, transition_type=Gtk.RevealerTransitionType.SLIDE_UP)
+        self.append(self._revealer)
 
-        # Last row: the name filter and what is shown.
+        # Last row: "Filters" (opens the grid; closed, it carries the ticked boxes'
+        # squares and counts), the name filter and what is shown.
         line = Gtk.Box(spacing=layout.INNER)
+        self._toggle = Gtk.ToggleButton(css_classes=["flat"])
+        toggle_content = Gtk.Box(spacing=layout.INNER)
+        self._arrow = Gtk.Image(icon_name="pan-end-symbolic")
+        toggle_content.append(self._arrow)
+        toggle_content.append(Gtk.Label(label="Filters", css_classes=["heading"]))
+        self._summary = Gtk.Box(spacing=layout.GAP)
+        toggle_content.append(self._summary)
+        self._toggle.set_child(toggle_content)
+        self._toggle.connect("toggled", lambda *_: self._on_toggled())
+        line.append(self._toggle)
+        self._number: dict[str, int | None] = {}
+        self._on_toggled()
         self._search = Gtk.SearchEntry(placeholder_text="Filter by name: *.java  src/  !test/", hexpand=True)
         self._search.set_tooltip_text("Patterns separated by spaces: *.java (any .java file), src/ "
                                       "(everything in a folder src), !test/ (but not these), or "
@@ -106,8 +129,7 @@ class FilterBar(Gtk.Box):
         """Rows: the states of work present, under a row of headings ("Filters", then
         the symbols in the order of the boxes, conflicts after the new files);
         columns: the symbols."""
-        grid = Gtk.Grid(column_spacing=layout.GAP, row_spacing=2)
-        grid.attach(Gtk.Label(label="Filters", xalign=0, css_classes=["heading"]), 0, 0, 1, 1)
+        grid = Gtk.Grid(column_spacing=layout.GAP, row_spacing=2)  # corner empty: "Filters" is the toggle
         tiers = [tier for tier in Tier if any(box.tier is tier for box in self._boxes)]
         row = {tier: i + 1 for i, tier in enumerate(tiers)}
         for tier in tiers:
@@ -167,6 +189,8 @@ class FilterBar(Gtk.Box):
             n = number.get(box.key)
             self._counts[box.key].set_label("" if n is None else str(n))
             self._name(self._buttons[box.key], box, n)
+        self._number = number
+        self._fill_summary()
         line = showing_line(shown, len(everything), f.text)
         if line and note:
             line += note
@@ -188,14 +212,41 @@ class FilterBar(Gtk.Box):
             GLib.source_remove(self._timer)
             self._timer = 0
         self.filter = self._start
+        self._fill_summary()
         if before != self._start:
             self.emit("changed")
 
     # -- the controls --------------------------------------------------------------
 
+    def _on_toggled(self) -> None:
+        opened = self._toggle.get_active()
+        self._revealer.set_reveal_child(opened)
+        self._arrow.set_from_icon_name("pan-down-symbolic" if opened else "pan-end-symbolic")
+        self._summary.set_visible(not opened)
+        self._toggle.update_state([Gtk.AccessibleState.EXPANDED], [opened])
+        self._fill_summary()
+
+    def _fill_summary(self) -> None:
+        """The closed grid's summary: a square and "12 M" for each ticked box with
+        files (commit_filter.ticked_counts); the words in the tooltip."""
+        while (child := self._summary.get_first_child()) is not None:
+            self._summary.remove(child)
+        items = ticked_counts(self._boxes, self.filter, self._number)
+        for box, n in items:
+            chip = Gtk.Box(spacing=4)
+            chip.append(_swatch(box.key))
+            chip.append(Gtk.Label(label=f"{n} {box.symbol}", css_classes=["numeric"]))
+            self._summary.append(chip)
+        words = ticked_words(items)
+        opened = self._toggle.get_active()
+        self._toggle.set_tooltip_text("Hide the filters" if opened else f"Show the filters · {words}")
+        self._toggle.update_property([Gtk.AccessibleProperty.LABEL],
+                                     ["Filters" if opened else f"Filters: {words}"])
+
     def _set(self, new: Filter) -> None:
         if new != self.filter:
             self.filter = new
+            self._fill_summary()
             if not self._quiet:
                 self.emit("changed")
 

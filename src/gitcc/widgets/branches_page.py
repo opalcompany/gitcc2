@@ -332,6 +332,14 @@ class BranchesPage(Adw.Bin):
         self._busy = busy
         self._render()
 
+    @property
+    def busy(self) -> bool:
+        return self._busy
+
+    @property
+    def group_busy(self) -> bool:
+        return self._group_view.busy
+
     def set_group(self, group_color: str | None) -> None:
         """Palette name of the open repository's group, or None."""
         set_group_tint(self._action_bar, group_color)

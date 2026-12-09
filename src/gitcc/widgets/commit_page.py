@@ -43,6 +43,7 @@ from gitcc.widgets.diff_view import DiffView
 from gitcc.widgets.filter_bar import FilterBar, filter_section
 from gitcc.widgets.kind_files import KindFiles
 from gitcc.widgets.status_stack import LOADING_DELAY_MS  # a spinner only when reading takes longer (F7)
+from gitcc.widgets.type_pills import fill_type_pills, type_pills_box
 from gitcc.widgets.warning_line import WarningLine
 
 SUMMARY_WARNING = 72  # customary maximum length of the first line
@@ -266,6 +267,14 @@ class CommitPage(Adw.Bin):
         self._staged_toggle.connect("toggled", self._on_staged_toggled)
         header.append(self._staged_toggle)
         box.append(header)
+        # What the commit takes, by file type, like the Push pages (owner, 2026-12-09:
+        # "five .py files, or did a .sh slip in?"); outside the fold, so it shows
+        # also with the list hidden; a click lights the files up in the list.
+        self._staged_types = type_pills_box()
+        self._staged_types.set_margin_start(layout.GAP)
+        self._staged_types.set_margin_end(layout.GAP)
+        self._staged_types.set_margin_bottom(layout.INNER)
+        box.append(self._staged_types)
         self._staged_tree.set_size_request(-1, 120)
         self._staged_revealer = Gtk.Revealer(child=self._staged_tree, reveal_child=True, vexpand=True)
         box.append(self._staged_revealer)
@@ -388,6 +397,8 @@ class CommitPage(Adw.Bin):
             title += f" · {hidden} hidden by the filter"
         self._staged_title.set_label(title)
         self._staged_tree.set_tree(build_tree(staged))
+        fill_type_pills(self._staged_types, staged, self._staged_tree,
+                        reveal=lambda: self._staged_toggle.set_active(True))
 
     # -- filters ----------------------------------------------------------------------
 

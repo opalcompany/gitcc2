@@ -35,7 +35,33 @@ def test_commit_empty_state_offers_the_next_step():
     assert (step.title, step.button, step.action) == ("Everything is committed", "Review and push", "win.show-push")
     assert "3 commits are not pushed yet" in step.description
     assert summaries.commit_empty_state(replace(state(), compare_ahead=1)).description == "1 commit is not pushed yet."
-    assert summaries.commit_empty_state(state()).button is None
+
+
+def test_commit_empty_state_says_the_step_after_committing():
+    """Owner, 2026-12-09: with nothing to commit the Commit page (the page seen first)
+    says what comes next, so commits to push or to pull are not missed: push first
+    (behind too is said, the Push page offers Pull), then Pull, then Add remote…,
+    a branch not on the remote yet → Push page; in step → when it was fetched, with
+    Fetch. No button while an operation is in progress, on a detached HEAD or on an
+    unborn branch (nothing there can help)."""
+    def step(s):
+        found = summaries.commit_empty_state(s, now=1_000_000)
+        return found.description, found.action
+
+    both = replace(state(), compare_ahead=2, compare_behind=1)
+    assert step(both) == ("2 commits are not pushed yet. origin/feature has 1 commit to pull too.", "win.show-push")
+    assert step(state(behind=3)) == ("origin/feature has 3 commits you do not have yet.", "win.pull")
+    assert step(state(remotes=())) == ("The repository has no remote yet: add one to push your commits.",
+                                       "win.add-remote")
+    new_branch = replace(state(compare_ref=None), selected_remote="origin", compare_ahead=None)
+    assert step(new_branch) == ("feature is not on origin yet.", "win.show-push")
+    assert step(replace(state(), last_fetch=1_000_000 - 7200)) == ("In step with origin/feature (fetched 2 h ago).",
+                                                                  "win.fetch")
+    assert step(state()) == ("In step with origin/feature (never fetched).", "win.fetch")
+    assert step(state(operation=Operation.MERGE))[1] is None
+    assert step(state(head=None))[1] is None  # detached
+    unborn = summaries.commit_empty_state(state(oid=None, behind=None))
+    assert (unborn.title, unborn.button) == ("No files yet", None)
 
 
 def test_push_blocked_step_names_the_fix():
@@ -253,6 +279,22 @@ def test_files_page_parts_come_from_one_module():
             assert "Too large to show here" not in text, path.name
         if path.name != "change_tree_view.py":
             assert '"Collapse all"' not in text, path.name
+
+
+def test_type_pills_come_from_one_module_also_on_the_commit_page():
+    """The file type pills (counts by type, a click lights up the files) are
+    widgets/type_pills.py, used by the Push page, the group Push page and, since
+    2026-12-09 (owner: "five .py files, or did a .sh slip in?"), the Commit page's
+    "Will be committed" with its own list; no page keeps a copy."""
+    src = Path(summaries.__file__).parent
+    for path in src.glob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if path.name != "type_pills.py":
+            assert "def fill_type_pills" not in text and "more type" not in text, path.name
+    for name in ("push_page.py", "group_push_page.py", "commit_page.py"):
+        assert "from gitcc.widgets.type_pills import fill_type_pills" in (src / name).read_text(encoding="utf-8")
+    commit = (src / "commit_page.py").read_text(encoding="utf-8")
+    assert "fill_type_pills(self._staged_types, staged, self._staged_tree" in commit
 
 
 def test_dry_run_lines_and_project_chips_come_from_one_module():

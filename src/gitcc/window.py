@@ -61,9 +61,11 @@ from gitcc.git.sync import blocked_remote, fetch_remote
 from gitcc.groups import RepoGroups
 from gitcc.settings import Settings
 from gitcc.widgets import background, branch_style, dialogs, layout, summaries
+from gitcc.widgets.action_gate import SETTLE_MAX_S, SHOW_AFTER_MS, WAIT_TEXT, ActionGate, ActionKind
 from gitcc.widgets.branch_css import BranchKind
 from gitcc.widgets.branch_bar import BranchBar
 from gitcc.widgets.branches_page import BranchesPage
+from gitcc.widgets.busy_strip import BusyStrip
 from gitcc.widgets.commit_page import CommitPage
 from gitcc.widgets.console import ConsolePanel
 from gitcc.widgets.group_bar import GroupBar
@@ -322,9 +324,17 @@ class MainWindow(Adw.ApplicationWindow):
 
         # Spinning while an action runs (CLAUDE.md §3). Queries are not counted: they
         # run on every refresh and would make it flicker on each window focus.
-        self._spinner = Gtk.Spinner(tooltip_text="A Git command is running", visible=False)
+        self._spinner = Gtk.Spinner(tooltip_text="An action is running: wait for it to finish", visible=False)
         header.pack_end(self._spinner)
         self._running_actions = 0
+        # One action at a time, said by the strip and the spinner for the whole action
+        # (owner, 2026-12-09; widgets/action_gate.py): _run asks the gate.
+        self._gate = ActionGate()
+        self._busy_timer = 0
+        self._busy_shown = False
+        self._staging_tail: asyncio.Future | None = None  # ticks run one after the other
+        self._outcome: str | None = None  # _mark_outcome
+        self._owner_pages: set[str] = set()  # pages already busy when the running action began
 
         # -- bars below the header -------------------------------------------------
         self._branch_bar = BranchBar()
@@ -380,8 +390,9 @@ class MainWindow(Adw.ApplicationWindow):
         self._squeezed_pending: tuple = ()  # seen once, reported if still there at the next check
         self._overlay_threshold = 0
         toolbar.add_top_bar(header)
-        # The current branch's color under the header bar (milestone 22, M1).
-        self._strip = branch_style.strip()
+        # The current branch's color under the header bar (milestone 22, M1); it
+        # also shows that an action runs (owner, 2026-12-09).
+        self._strip = BusyStrip()
         toolbar.add_top_bar(self._strip)
         # Branch bar and identity box: one context band with its own shade, edge to
         # edge, two rows (branch_style.BARS_CSS, milestone 21).
@@ -878,7 +889,7 @@ class MainWindow(Adw.ApplicationWindow):
 
         if state is not None:
             self._remember_snapshot(state)
-            self._run(self._check_group_alignment(state))
+            self._run(self._check_group_alignment(state), ActionKind.QUIET)
         GLib.idle_add(self._measure_pages)  # long names or new rows can widen a page
         ahead = state.compare_ahead if state else None
         behind = state.compare_behind if state else None
@@ -1266,6 +1277,7 @@ class MainWindow(Adw.ApplicationWindow):
             page.set_group(palette_name)
         self._group_push_page.set_group_tint(palette_name)
         self._sync_group_mode()
+        self._update_repo_title_text()  # a recolored group recolors the strip in group mode
 
     @staticmethod
     def _palette_name(name: str) -> str | None:
@@ -1374,7 +1386,7 @@ class MainWindow(Adw.ApplicationWindow):
         self._group_token += 1
         self._leave_group_mode()
         if wanted:
-            self._run(self._enter_group_mode(group, self._group_token))
+            self._run(self._enter_group_mode(group, self._group_token), ActionKind.INTERNAL)
 
     async def _enter_group_mode(self, group, token: int) -> None:
         try:
@@ -1689,8 +1701,12 @@ class MainWindow(Adw.ApplicationWindow):
 
     def _update_repo_title_text(self) -> None:
         repo, facade = self.repo, self._group
+        group = self._linked_group() if facade is not None else None
+        projects = summaries.plural(len(facade.members), "project") if facade is not None else ""
+        branch_style.set_strip_group(self._strip, self._palette_name(group.color) if group else None,
+                                     f"Group mode: {facade.name}, {projects} work as one" if facade else None)
         if facade is not None:
-            self._repo_label.set_label(f"{facade.name} · {facade.branch}")
+            self._repo_label.set_label(f"{facade.name} · {facade.branch} · {projects}")
             self._repo_label.set_tooltip_text(
                 "Linked group: " + ", ".join(str(m.repo.root) for m in facade.members))
             self.set_title(f"{facade.name} – {APP_NAME}")
@@ -2196,7 +2212,7 @@ class MainWindow(Adw.ApplicationWindow):
         if not any(is_folder_pathspec(p) for p in paths):
             self._run_on_target("stage", paths)
             return
-        self._run(lambda: self._stage_folders(repo, paths))
+        self._run(lambda: self._stage_folders(repo, paths), ActionKind.STAGING)
 
     async def _stage_folders(self, repo: Repo | GroupRepo, paths: list[str]) -> None:
         """A folder is staged as the explicit list of its changed files, read again
@@ -2232,7 +2248,7 @@ class MainWindow(Adw.ApplicationWindow):
             where = file.name if file.name == ".gitignore" else "info/exclude"
             # A new .gitignore at the root belongs to a staged root folder.
             extra = [".gitignore"] if file == repo.root / ".gitignore" and "." in folders else []
-            self._run(repo.stage_listed(sorted({*plan.without_risky, *extra})))
+            self._run(repo.stage_listed(sorted({*plan.without_risky, *extra})), ActionKind.STAGING)
             self.toast(f"Added {summaries.plural(written, 'line')} to {where}; staged the rest")
 
         def ignored_in_projects(shared: bool) -> None:
@@ -2258,16 +2274,16 @@ class MainWindow(Adw.ApplicationWindow):
             # A new .gitignore belongs to a staged project folder (or every project, ".").
             extra = [f"{label}/.gitignore" for label in by_project
                      if shared and ("." in folders or f"{label}/" in folders)]
-            self._run(repo.stage_listed(sorted({*plan.without_risky, *extra})))
+            self._run(repo.stage_listed(sorted({*plan.without_risky, *extra})), ActionKind.STAGING)
             where = ".gitignore" if shared else "info/exclude"
             self.toast(f"Added {summaries.plural(written, 'line')} to {where} in "
                        f"{summaries.plural(len(by_project), 'project')}; staged the rest")
 
         def chosen(response: str) -> None:
             if response == "without":
-                self._run(repo.stage_listed(list(plan.without_risky)))
+                self._run(repo.stage_listed(list(plan.without_risky)), ActionKind.STAGING)
             elif response == "all":
-                self._run(repo.stage_listed(list(plan.everything)))
+                self._run(repo.stage_listed(list(plan.everything)), ActionKind.STAGING)
             elif isinstance(repo, GroupRepo):
                 entries = [f"{label}: {ignore_line(IgnoreWhat.FILE, p)}"
                            for label, paths in split_paths(risky, repo.labels).items() for p in paths]
@@ -2300,7 +2316,7 @@ class MainWindow(Adw.ApplicationWindow):
         risky = bool(sensitive_paths([path], cfg["safety.sensitive_patterns"]))
         def stage() -> None:
             if self._commit_target() is repo:
-                self._run(lambda: self._stage_ignored(repo, path))
+                self._run(lambda: self._stage_ignored(repo, path), ActionKind.STAGING)
 
         dialogs.confirm(
             self, f"Stage {path.rsplit('/', 1)[-1]} anyway?",
@@ -2703,8 +2719,10 @@ class MainWindow(Adw.ApplicationWindow):
             plan = by_label[result.project].plan
             self.settings.set_known_push_urls(group.member(result.project).root, plan.remote, plan.urls)
         if not failed:
+            self._mark_outcome("pushed")
             self.toast(f"Pushed {summaries.join_names([r.project for r in done])}")
             return
+        self._mark_outcome("failed")
         # Retry lists every project again and asks again before pushing anything.
         dialogs.project_results(
             self, "The group push did not finish",
@@ -2797,6 +2815,7 @@ class MainWindow(Adw.ApplicationWindow):
             if exc.urls:
                 self._push_page.show_changed_urls(plan.remote, exc.urls)
                 body += f"\n\nPush URLs of {plan.remote} now:\n" + "\n".join(f"• {u}" for u in exc.urls)
+            self._mark_outcome("failed")
             dialogs.inform(self, "Nothing was pushed", body)
             return
         except GitError as exc:
@@ -2805,6 +2824,7 @@ class MainWindow(Adw.ApplicationWindow):
             # Audit M10: with several push URLs git sends to each in turn; the ones
             # before the failure already have the commits. Said, not hidden.
             self.repo.request_refresh()
+            self._mark_outcome("failed")
             dialogs.inform(self, f"Push to {plan.remote} failed part way",
                            (f"Git sends to the push URLs of {plan.remote} one after the other. The URLs before "
                             "the one that failed already have the commits; Git's message below names the one "
@@ -2816,6 +2836,7 @@ class MainWindow(Adw.ApplicationWindow):
         # The places this push went to: a new one is confirmed next time.
         if self.repo:
             self.settings.set_known_push_urls(self.repo.root, plan.remote, plan.urls)
+        self._mark_outcome("pushed")
         if count == 0:
             self.toast(f"Created {plan.target}")
         else:
@@ -2973,10 +2994,11 @@ class MainWindow(Adw.ApplicationWindow):
             self._run(lambda: getattr(repo, method)(*args))
 
     def _run_on_target(self, method: str, *args) -> None:
-        """Run an action of the Commit page on the group (group mode) or the open repository."""
+        """Stage or unstage on the Commit page, on the group (group mode) or the open
+        repository: ticks, queued one after the other (ActionKind.STAGING)."""
         target = self._commit_target()
         if target is not None:
-            self._run(lambda: getattr(target, method)(*args))
+            self._run(lambda: getattr(target, method)(*args), ActionKind.STAGING)
 
     def _on_compare_changed(self, _bar, ref: str) -> None:
         if self.repo:
@@ -3058,7 +3080,9 @@ class MainWindow(Adw.ApplicationWindow):
             self._update_spinner()
 
     def _update_spinner(self) -> None:
-        busy = self._running_actions > 0
+        # The whole action while the strip shows it (no flicker between its
+        # commands); else any git action (e.g. a clone on the Init page).
+        busy = self._busy_shown or self._running_actions > 0
         self._spinner.set_visible(busy)
         self._spinner.set_spinning(busy)
 
@@ -3146,17 +3170,135 @@ class MainWindow(Adw.ApplicationWindow):
         Details for git's whole message (instead of 5 seconds of its first line)."""
         self.toast(title, "Details", on_click=lambda: self._show_error(title, explanation, git_message), timeout=8)
 
-    def _run(self, work) -> None:
+    def _run(self, work, kind: ActionKind = ActionKind.ACTION) -> None:
         """Run a coroutine from a signal handler; report its errors.
 
         `work` is a coroutine, or a function returning one: then a lock error
-        offers "Retry", which runs it again.
+        offers "Retry", which runs it again. One action at a time (owner,
+        2026-12-09; widgets/action_gate.py): while one runs, another is refused
+        with a toast (never queued: it could act on a state the user has not
+        seen); ticks (`STAGING`) run one after the other.
         """
+        if not self._gate.may_start(kind):
+            if not callable(work):
+                work.close()  # never started: no "never awaited" warning
+            self._release_refused_pages()
+            self.toast(WAIT_TEXT)
+            if (target := self._commit_target()) is not None:
+                target.request_refresh()  # ticks and dropdowns go back to how things are
+            if self._group is not None:
+                self._group_dropdowns_back()
+            return
         retry = work if callable(work) else None
-        task = background.start(work() if retry else work)  # held until done
-        task.add_done_callback(lambda t: self._task_done(t, retry))
+        if not self._gate.busy:
+            self._owner_pages = {name for name, busy, _release in self._waiting_pages() if busy}
+        self._gate.start(kind)
+        self._busy_changed()
+        task = background.start(self._whole_action(work() if retry else work, kind))  # held until done
+        task.add_done_callback(lambda t: self._task_done(t, retry, kind))
 
-    def _task_done(self, task: asyncio.Future, retry=None) -> None:
+    def _waiting_pages(self) -> tuple:
+        """(name, busy, release) of the pages that turn themselves busy on a click and
+        wait for the window to release them (Push, group Push, Branches, group
+        Branches)."""
+        branches = self._branches_page
+        return (("push", self._push_page.busy, lambda: self._push_page.set_busy(False)),
+                ("group push", self._group_push_page.busy, lambda: self._group_push_page.set_busy(False)),
+                ("branches", branches.busy, lambda: branches.set_busy(False)),
+                ("group branches", branches.group_busy, lambda: branches.set_group_busy(False)))
+
+    def _release_refused_pages(self) -> None:
+        """A refused click must not leave its page waiting: release the pages that
+        turned busy after the running action began (its own page stays as it is)."""
+        for name, busy, release in self._waiting_pages():
+            if busy and name not in self._owner_pages:
+                release()
+
+    async def _whole_action(self, coro, kind: ActionKind):
+        """The action, then the refreshes it asked for: it ends when the pages show
+        its result. Ticks wait for the tick before them (one `git add` at a time)."""
+        try:
+            if kind is ActionKind.STAGING:
+                before, mine = self._staging_tail, asyncio.get_running_loop().create_future()
+                self._staging_tail = mine
+                try:
+                    if before is not None:
+                        await asyncio.wait({before})
+                    return await coro
+                finally:
+                    mine.set_result(None)
+                    if self._staging_tail is mine:
+                        self._staging_tail = None
+            return await coro
+        finally:
+            if kind is not ActionKind.QUIET:
+                await self._settled()
+
+    async def _settled(self) -> None:
+        """Every refresh of the open repository, the group and its projects done; at
+        most SETTLE_MAX_S, so refreshes that keep asking for more can never leave
+        gitcc refusing every click."""
+        async def every() -> None:
+            targets = [t for t in (self.repo, self._group, *self._group_repos.values()) if t is not None]
+            for target in dict.fromkeys(targets):  # once each, in order
+                await target.settled()
+        try:
+            await asyncio.wait_for(every(), SETTLE_MAX_S)
+        except TimeoutError:
+            pass  # the refreshes go on; the pages follow when they end
+
+    def _busy_changed(self) -> None:
+        """The strip's band and the spinner after SHOW_AFTER_MS of work (quick
+        actions do not flicker); stopped as soon as nothing runs."""
+        if self._gate.busy:
+            if not self._busy_shown and not self._busy_timer:
+                self._busy_timer = GLib.timeout_add(SHOW_AFTER_MS, self._show_busy)
+            return
+        if self._busy_timer:
+            GLib.source_remove(self._busy_timer)
+            self._busy_timer = 0
+        if self._busy_shown:
+            self._busy_shown = False
+            self._strip.stop_band()
+            self._update_spinner()
+
+    def _show_busy(self) -> bool:
+        self._busy_timer = 0
+        if self._gate.busy:
+            self._busy_shown = True
+            self._strip.start_band()
+            self._update_spinner()
+        return GLib.SOURCE_REMOVE
+
+    def _mark_outcome(self, outcome: str) -> None:
+        """For actions that report their own failure ("Nothing was pushed") or that
+        reached the remote: "failed" or "pushed" (the strip's end, _end_action)."""
+        self._outcome = outcome
+
+    def _end_action(self, kind: ActionKind, failed: bool) -> None:
+        """The gate counts the action out; the strip says how it ended: a flash in
+        the warning color on failure, a sweep after a band that was shown or after
+        a push (in the remote's color)."""
+        shown = self._busy_shown
+        self._gate.finish(kind)
+        self._busy_changed()
+        if kind is ActionKind.QUIET:
+            return  # gitcc's own checks: their problems are reported where they occur
+        if kind is ActionKind.STAGING:
+            if failed:
+                self._strip.fail()
+            return
+        outcome, self._outcome = self._outcome, None
+        if failed or outcome == "failed":
+            self._strip.fail()
+        elif outcome == "pushed":
+            self._strip.arrive(toward_remote=True)
+        elif shown and not self._gate.busy:
+            self._strip.arrive()
+
+    def _task_done(self, task: asyncio.Future, retry=None, kind: ActionKind = ActionKind.ACTION) -> None:
+        failed = task.cancelled() or task.exception() is not None
+        self._end_action(kind, failed)
         if task.cancelled():
             return
         exc = task.exception()

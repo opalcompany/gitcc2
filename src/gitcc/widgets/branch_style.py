@@ -29,12 +29,14 @@ from gitcc.git.group_branches import SWITCH_HERE, SwitchLine, SwitchNote, note_t
 from gitcc.widgets import layout
 from gitcc.widgets.branch_css import (
     PAGE,
+    STRIP_GROUP,
     SWITCH_TAGS,
     TINTED,
     BranchKind,
     branch_css,
     group_css_class,
     page_css_class,
+    strip_css_class,
     tint_css_class,
 )
 
@@ -156,10 +158,20 @@ def set_page_tint(page: Gtk.Widget, kind: BranchKind) -> None:
     page.add_css_class(page_css_class(kind))
 
 
-def strip() -> Gtk.Widget:
-    """3 px in the current branch's color under the header bar: "you work on this
-    branch", visible from across the room (milestone 22, mockup M1)."""
-    return Gtk.Box(css_classes=["gitcc-strip"])
+_STRIP_ATTR = "_gitcc_strip_classes"
+
+
+def set_strip_group(strip_box: Gtk.Widget, palette_name: str | None, text: str | None = None) -> None:
+    """Group mode (owner, 2026-12-09: an action there touches every project, so the
+    mode must not be missed): the strip twice as tall, in the group's color, `text`
+    in its tooltip; None puts back the current branch's strip."""
+    for css_class in getattr(strip_box, _STRIP_ATTR, ()):
+        strip_box.remove_css_class(css_class)
+    classes = (STRIP_GROUP, strip_css_class(palette_name)) if palette_name is not None else ()
+    for css_class in classes:
+        strip_box.add_css_class(css_class)
+    setattr(strip_box, _STRIP_ATTR, classes)
+    strip_box.set_tooltip_text(text if palette_name is not None else None)
 
 
 def accessible_label(widget: Gtk.Widget, text: str) -> None:

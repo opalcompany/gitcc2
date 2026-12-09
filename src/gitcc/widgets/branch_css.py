@@ -11,7 +11,8 @@ the CSS for:
   `colors.tint` percent of the color behind what stands for a branch, a
   remote or a group; the text keeps the theme's text color (`TINT_MAX` keeps it
   readable);
-- the strip under the header bar (`.gitcc-strip`): the current branch's color;
+- the strip under the header bar (`.gitcc-strip`): the current branch's color; in
+  group mode 6 px in the group's color (`.gitcc-strip-group`, owner 2026-12-09);
 - pages tinted by direction (`.gitcc-page-<kind>`, owner 2026-12-08): Commit in the
   current branch's color, Push in the remote's;
 - file rows by kind (`.gitcc-file-<kind>`, owner 2026-12-08): a tint of the kind's
@@ -268,6 +269,15 @@ def group_css_class(name: str) -> str:
     return "gitcc-group-" + name.encode("utf-8").hex()
 
 
+STRIP_GROUP = "gitcc-strip-group"  # the strip in group mode: taller, in the group's color
+
+
+def strip_css_class(name: str) -> str:
+    """The strip's class in group mode for a group palette color (built from the
+    name's bytes like group_css_class)."""
+    return "gitcc-strip-" + name.encode("utf-8").hex()
+
+
 def _rgba(color: str, alpha: float) -> str:
     r, g, b = rgb(color)
     return f"rgba({r}, {g}, {b}, {alpha})"
@@ -365,6 +375,9 @@ def branch_css(config: Config, dark: bool) -> str:
     rules.append(f".gitcc-strip {{ background-color: {config.color('current', dark)}; }}\n")
     for name, color in config.group_palette().items():
         rules.append(f".{group_css_class(name)} {{ background-color: {_rgba(color, tint)}; }}\n")
+        # Group mode (owner, 2026-12-09: never miss that an action touches every project).
+        rules.append(f".gitcc-strip.{strip_css_class(name)} {{ background-color: {color}; }}\n")
+    rules.append(f".gitcc-strip.{STRIP_GROUP} {{ min-height: 6px; }}\n")
     # Warning wins over a branch color and its tint (a remote with a blocked protocol).
     rules.append(".gitcc-frame.gitcc-warning { border-color: alpha(@warning_color, 0.6); "
                  "border-left-color: @warning_color; }\n")

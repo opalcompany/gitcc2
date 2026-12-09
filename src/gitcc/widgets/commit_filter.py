@@ -310,6 +310,20 @@ def box_counts(changes: Iterable[FileChange], name_filter: Filter, read: set[Kin
     return result
 
 
+def ticked_counts(boxes: Iterable[Box], f: Filter, number: dict[str, int | None]) -> list[tuple[Box, int]]:
+    """The closed Filters section's summary (owner, 2026-12-09: the grid closed by
+    default, to leave the height to the tree): the ticked boxes that have files, in
+    the grid's order, each with its count."""
+    return [(box, n) for box in boxes if box_on(f, box) and (n := number.get(box.key) or 0) > 0]
+
+
+def ticked_words(items: Iterable[tuple[Box, int]]) -> str:
+    """The summary for screen readers and its tooltip: "12 Modified (M), to work on;
+    3 Added (A), ready to commit"; "No files in the ticked boxes" when empty."""
+    words = [f"{n} {box.text}, {TIER_TITLES[box.tier].lower()}" for box, n in items]
+    return "; ".join(words) if words else "No files in the ticked boxes"
+
+
 def showing_line(shown: int, total: int, text: str) -> str:
     """"Showing 41 of 340 · *.java !test/"; "" when nothing is hidden."""
     if shown == total and not text.strip():
