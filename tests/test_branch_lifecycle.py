@@ -59,7 +59,7 @@ def test_branch_commands():
     from a full refs/heads/ name (a tag or remote branch of that name never wins);
     deleting uses -d, and -D only when asked; names always after --end-of-options."""
     assert new_branch_args("topic", "main", True) == [
-        "switch", "--no-track", "-c", "topic", "--end-of-options", "refs/heads/main"]
+        "switch", "--no-track", "--no-overwrite-ignore", "-c", "topic", "--end-of-options", "refs/heads/main"]
     assert new_branch_args("topic", "main", False) == [
         "branch", "--no-track", "--end-of-options", "topic", "refs/heads/main"]
     assert delete_args("old", False) == ["branch", "-d", "--end-of-options", "old"]

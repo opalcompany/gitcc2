@@ -39,7 +39,9 @@ class RepoGroupsController:
     def make_list(self) -> RepoList:
         repo_list = RepoList(self.model)
         repo_list.connect("collapse-toggled", lambda _l, sid, collapsed: self._collapse(sid, collapsed))
-        repo_list.connect("group-activated", lambda _l, gid: self._window.toggle_group_mode(gid))
+        repo_list.connect("group-activated", lambda _l, gid: self._window.open_group_mode(gid))
+        repo_list.connect("project-clicked", lambda _l, path, add: self._window.project_row_clicked(path, add))
+        repo_list.connect("projects-show-all", lambda _l: self._window.show_all_projects())
         self._lists.append(repo_list)
         return repo_list
 
@@ -53,13 +55,19 @@ class RepoGroupsController:
             now=time.time(),
             group_alerts=dict(self._window.group_alerts),
             group_mode_id=self._window.group_mode_id,
+            project_rows=self._window.project_rows(),
         )
 
     def changed(self) -> None:
+        self.reload()
+        self._on_changed()
+
+    def reload(self) -> None:
+        """Draw the lists again without anything else (group mode: a project's counts
+        or the project filter changed, M28)."""
         for repo_list in self._lists:
             if repo_list.get_mapped():
                 repo_list.reload()  # hidden lists reload when they are shown
-        self._on_changed()
 
     def _collapse(self, section_id: str, collapsed: bool) -> None:
         self.groups.set_collapsed(section_id, collapsed)
@@ -71,6 +79,7 @@ class RepoGroupsController:
         s, ss = GLib.VariantType.new("s"), GLib.VariantType.new("(ss)")
         for name, param, callback in (
             ("repo-move", ss, lambda v: self._move(*v.unpack())),
+            ("repo-open-alone", s, lambda v: self._window.open_alone(v.get_string())),
             ("repo-new-group", s, lambda v: self._new_group(v.get_string())),
             ("repo-locate", s, lambda v: self._pick_folder("Locate repository", v.get_string(), None)),
             ("repo-forget", s, lambda v: self._forget(v.get_string())),

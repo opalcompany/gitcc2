@@ -3,7 +3,8 @@ compare and cherry-pick between the Branches page's two branches.
 
 A **modal secondary window** (owner's choice): while it is open, the main window
 cannot be changed, so the two never disagree. Two halves, the page's two branches
-(assumption A1): left the source, right the current branch. Each half is a
+(assumption A1): left the source, right the current branch or the page's merge
+destination (M32: then cherry-picking is off, it copies onto the branch you are on). Each half is a
 navigation stack: its commit list, and a commit view (explorer_commit.CommitView)
 pushed on a click, with ‹ Back. Actions only on the left (changes go left → right,
 like merging): "Pick commits" ticks with the chained dry run, and on a commit view
@@ -91,9 +92,12 @@ class ExplorerWindow(Adw.Window):
 
     def __init__(self, main_window, repo: Repo | GroupRepo, source: str, current: str, source_kind: BranchKind,
                  open_side: str | None = None, open_oid: str | None = None, open_project: str | None = None,
-                 shown: set[str] | None = None):
+                 shown: set[str] | None = None, on: str | None = None):
         """`repo`: the open repository, or the linked group (explorer step B: every
-        project's commits, each commit in its project; Pick commits in every project)."""
+        project's commits, each commit in its project; Pick commits in every project).
+        `on` (M32): the branch you are (the group is) on when the right half is
+        another local branch, the page's merge destination; cherry-picking copies
+        onto the branch you are on, so it is off then, with its reason."""
         group = repo if isinstance(repo, GroupRepo) else None
         where = f" in {summaries.plural(len(group.members), 'project')}" if group else ""
         super().__init__(modal=True, transient_for=main_window, title=f"Explore {source} → {current}{where}")
@@ -103,6 +107,9 @@ class ExplorerWindow(Adw.Window):
         self._repo = repo
         self._group = group
         self.source, self.current = source, current
+        self._on = on if on != current else None
+        self._no_pick = (f"Cherry-pick copies commits onto the branch you are on ({self._on}): switch to "
+                         f"{current} from the bar at the top first." if self._on else None)
         self._comparison: BranchComparison | GroupComparison | None = None
         self._common = COMMON_HISTORY
         self._open = (open_side, open_oid, open_project)
@@ -114,15 +121,16 @@ class ExplorerWindow(Adw.Window):
         self._busy = False
 
         self._left = ExplorerHalf(self, "left", source, source_kind, "source")
-        self._right = ExplorerHalf(self, "right", current, BranchKind.CURRENT, "current branch")
+        self._right = (ExplorerHalf(self, "right", current, BranchKind.LOCAL, "local · destination") if self._on
+                       else ExplorerHalf(self, "right", current, BranchKind.CURRENT, "current branch"))
         align_lists(self._left.panel, self._right.panel)
 
         left_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=layout.INNER, hexpand=True)
         left_box.append(self._left)
         options = Gtk.Box(spacing=layout.GAP, margin_start=layout.GAP)
-        self._pick_toggle = Gtk.ToggleButton(label="Pick commits",
-                                             tooltip_text=f"Tick commits of {source} to copy onto {current}"
-                                                          + (", in every project at once" if group else ""))
+        self._pick_toggle = Gtk.ToggleButton(label="Pick commits", sensitive=self._no_pick is None,
+                                             tooltip_text=self._no_pick or f"Tick commits of {source} to copy onto "
+                                             f"{current}" + (", in every project at once" if group else ""))
         self._pick_toggle.connect("toggled", self._on_pick_toggled)
         options.append(self._pick_toggle)
         left_box.append(options)
@@ -136,7 +144,7 @@ class ExplorerWindow(Adw.Window):
         # Group mode (M24): whose commits the two lists show, as on the Branches page.
         self._chips = ProjectChips(margin_start=layout.GAP, margin_end=layout.GAP, margin_bottom=layout.INNER,
                                    visible=group is not None)
-        # The project opened is always shown, also when the band's filter hid it.
+        # The project opened is always shown, also when the window's filter hid it.
         start = None if shown is None else shown | ({open_project} if open_project else set())
         self._chips.set_projects(group.labels if group else [], shown=start)
         self._chips.connect("changed", lambda *_: self._fill())
@@ -153,7 +161,10 @@ class ExplorerWindow(Adw.Window):
 
     async def _load(self) -> None:
         try:
-            comparison = await self._repo.compare(self.source, self._common)
+            if self._on is not None:  # M32: the page's destination, not checked out (GroupRepo too)
+                comparison = await self._repo.compare(self.source, self._common, target=self.current)
+            else:
+                comparison = await self._repo.compare(self.source, self._common)
         except (GitError, ValueError) as exc:
             self._show_problem("Cannot compare the branches", exc)
             return
@@ -274,8 +285,8 @@ class ExplorerWindow(Adw.Window):
         actions, problem = None, None
         if self._group is None and side == "left":  # group mode: Pick commits does it (B3)
             actions = (self.source, self.current)
-            problem = (f"Only commits that {self.current} does not have can be copied" if shared
-                       else not_pickable(commit) or cherry_pick_blocked(repo.state))
+            problem = (self._no_pick or (f"Only commits that {self.current} does not have can be copied"
+                                         if shared else not_pickable(commit) or cherry_pick_blocked(repo.state)))
         view = CommitView(repo, commit, where, lambda o=other, p=project: self._oid_of(o, p), other.branch,
                           actions, problem, half.panel.tabs.get(key), tab_start=side == "right", no_other=no_other)
         view.connect("cherry-pick-requested", lambda _v, oid: self._run(self._confirm_pick({None: [oid]})))

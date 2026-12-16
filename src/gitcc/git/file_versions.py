@@ -60,6 +60,55 @@ class FileHistory:
     truncated: bool = False  # more than MAX_HISTORY commits
 
 
+# What "Use this version…" throws away (security review 2026-12-14, (c)).
+CHANGED, UNTRACKED, IGNORED = "changed", "untracked", "ignored"
+
+
+@dataclass(frozen=True)
+class UseVersionPlan:
+    """"Use this version…" read before asking (Repo.use_version_plan): the commit
+    the version comes from, what the file on disk is now and what replacing it
+    loses. Repo.use_version reads it again and refuses if anything differs."""
+
+    source_oid: str
+    path: str
+    blob: str  # the file's object id in the source
+    disk: str | None  # the file on disk now: object id, "link:<target>", None when absent
+    loss: str | None  # CHANGED, UNTRACKED, IGNORED, or None: nothing that is not in a commit
+
+    @property
+    def same(self) -> bool:
+        """The file on disk is already exactly this version."""
+        return self.disk == self.blob
+
+
+def use_version_loss(tracked: bool, on_disk: bool, changed: bool, untracked: bool) -> str | None:
+    """What replacing the file loses for good. A tracked file loses its uncommitted
+    changes (staged ones too); a file Git does not track was never committed: its
+    content exists nowhere else (untracked when the status lists it, else ignored)."""
+    if tracked:
+        return CHANGED if changed else None
+    if not on_disk:
+        return None
+    return UNTRACKED if untracked else IGNORED
+
+
+def use_version_sentence(plan: UseVersionPlan) -> str:
+    """The dialog's sentence for what is lost (said in words, never only by the
+    button's color)."""
+    if plan.same:
+        return "The file on disk is already this version: nothing of yours is lost."
+    if plan.loss == CHANGED:
+        return "Your uncommitted changes to this file are lost for good."
+    if plan.loss == UNTRACKED:
+        return ("The file on disk is untracked: it was never committed, so its content "
+                "cannot be recovered once replaced.")
+    if plan.loss == IGNORED:
+        return ("The file on disk is ignored by Git: it was never committed, so its content "
+                "cannot be recovered once replaced.")
+    return "The file on disk has no uncommitted changes: its last version stays in the history."
+
+
 def parse_ls_tree_blob(data: bytes) -> str | None:
     """git ls-tree -z <ref> -- <path>: "<mode> <type> <id>\\t<path>\\0", or nothing
     when the file is not there; the object id."""

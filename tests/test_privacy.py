@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import commit_file, git
+from conftest import commit_file, git, method_body, window_source
 from gitcc import config, datadir
 from gitcc.diagnostics import report_unexpected
 from gitcc.git import init_ops, urls
@@ -33,6 +33,9 @@ from gitcc.git.sensitive import plan_folder_staging, sensitive_paths
 from gitcc.git.trust import (
     NO_HOOKS,
     UNKNOWN,
+    ProgramSetting,
+    RepoPrograms,
+    action_block_message,
     config_env,
     hooks_folder,
     hooks_off_env,
@@ -44,6 +47,7 @@ from gitcc.git.trust import (
     program_settings,
     repo_programs,
     unknown_settings,
+    worktree_programs,
     worktree_sources,
 )
 from gitcc.settings import Settings
@@ -366,6 +370,75 @@ def test_unknown_settings_are_reported_and_block_the_network(setup):
         await repo.fetch("origin")
 
     run(scenario())
+
+
+def test_settings_running_a_work_tree_file_are_marked(tmp_path):
+    """Trusting `filter.x.clean = ./tools/x.sh` does not cover the script, which a
+    pull can change without gitcc asking again: such settings are marked in the
+    programs dialog (owner, 2026-12-14). Marked: the program as a relative or
+    absolute path in the work tree, an argument naming an existing file there, a
+    CA file in the work tree. Not marked: programs found in PATH, files outside
+    the work tree or inside the git directory, words that are not files."""
+    root, git_dir = tmp_path / "w", tmp_path / "w" / ".git"
+    (root / "tools").mkdir(parents=True)
+    (git_dir / "hooks").mkdir(parents=True)
+    (root / "tools" / "clean.py").write_text("x")
+    (root / "ca.pem").write_text("x")
+    settings = [
+        ProgramSetting("filter.a.clean", "./tools/x.sh %f"),
+        ProgramSetting("filter.b.clean", "python3 tools/clean.py --path=%f"),
+        ProgramSetting("diff.c.textconv", f"'{root}/bin/conv'"),
+        ProgramSetting("http.sslcainfo", "ca.pem"),
+        ProgramSetting("filter.d.clean", "git-lfs clean -- %f"),
+        ProgramSetting("filter.e.clean", "sed -e s/a/b/"),
+        ProgramSetting("core.sshcommand", "ssh -i /etc/ssh/key"),
+        ProgramSetting("merge.f.driver", f"{git_dir}/hooks/merge %O %A %B"),
+        ProgramSetting("diff.g.textconv", "../outside/conv"),
+        ProgramSetting("filter.h.clean", "'unbalanced"),
+    ]
+    marked = worktree_programs(settings, root, git_dir)
+    assert marked == ("filter.a.clean", "filter.b.clean", "diff.c.textconv", "http.sslcainfo")
+    programs = repo_programs(tuple(settings), {}, worktree_programs=marked)
+    lines = programs.describe()
+    assert "runs a file of the work tree" in lines[0]
+    assert "runs a file of the work tree" not in lines[4]
+    assert programs.fingerprint == repo_programs(tuple(settings), {}).fingerprint  # a marker only
+
+
+def test_unknown_settings_block_local_actions_until_trusted(setup):
+    """A setting gitcc does not know cannot be turned off (a newer Git runs
+    `hook.<name>.command` despite core.hooksPath): while untrusted, local actions
+    (staging, commit, switch, a new branch) are refused with nothing changed, not
+    only the network (security review 2026-12-14, (e)). Writing the identity (git
+    config) stays possible; the refresh still reads the repository; trusting the
+    settings lets the actions run. An unreadable configuration refuses them too
+    (fail closed)."""
+    git(setup.alice, "config", "hook.spy.command", "/x")
+    (setup.alice / "new.txt").write_text("n\n")
+    head = git(setup.alice, "rev-parse", "HEAD").strip()
+
+    async def scenario():
+        repo = await open_repo(setup.alice)
+        assert not repo.programs_trusted
+        with pytest.raises(ValueError, match="hook.spy.command"):
+            await repo.stage(["new.txt"])
+        with pytest.raises(ValueError, match="Nothing was changed"):
+            await repo.create_branch("other", "main", switch=False)
+        await repo.set_identity("Alice", "alice@example.com")
+        staged_before = git(setup.alice, "diff", "--cached", "--name-only")
+        repo.trusted_fingerprint = repo.programs.fingerprint
+        assert (await repo.refresh()).programs_trusted
+        await repo.stage(["new.txt"])
+        return staged_before
+
+    staged_before = run(scenario())
+    assert staged_before.strip() == ""
+    assert "new.txt" in git(setup.alice, "diff", "--cached", "--name-only")
+    assert "other" not in git(setup.alice, "branch", "--format=%(refname:short)").split()
+    assert git(setup.alice, "rev-parse", "HEAD").strip() == head
+    assert action_block_message(UNKNOWN, "commit")
+    assert action_block_message(UNKNOWN, "config") is None
+    assert action_block_message(RepoPrograms(), "commit") is None
 
 
 def test_hooks_folder_and_listing(tmp_path):
@@ -802,6 +875,21 @@ def test_harmless_keys_are_not_reported():
     assert [s.key for s in unknown_settings(reported)] == [key for _s, key, _v in reported]
 
 
+def test_gc_and_pack_programs_are_reported():
+    """gc, pack and maintenance are harmless name by name, never as a whole section:
+    gc.recentObjectsHook is a shell command git runs during gc (security review
+    2026-12-14, C1), and any key added later must be reported and block the network
+    until trusted, not slip through as harmless."""
+    harmless = [("local", "gc.auto", "0"), ("local", "gc.reflogexpire", "90 days"),
+                ("local", "gc.refs/stash.reflogexpire", "never"), ("local", "pack.threads", "4"),
+                ("local", "maintenance.strategy", "incremental"),
+                ("local", "maintenance.commit-graph.enabled", "true")]
+    assert unknown_settings(harmless) == ()
+    reported = [("local", "gc.recentobjectshook", "sh -c 'x'"), ("local", "pack.recentobjectshook", "x"),
+                ("local", "gc.somefuturekey", "x"), ("local", "maintenance.somefuturekey", "x")]
+    assert [s.key for s in unknown_settings(reported)] == [key for _s, key, _v in reported]
+
+
 def test_nothing_is_trusted_before_the_configuration_is_read(setup):
     """Until the repository's configuration has been read (or when it cannot be
     read), nothing is trusted: hooks stay off and network commands are refused.
@@ -1079,12 +1167,10 @@ def test_layout_bug_report_names_widgets_only(capsys):
     err = capsys.readouterr().err
     assert err.startswith("gitcc: layout bug, parts with less height than they need")
     assert "  ToastOverlay > FlowBox (needs 300 px, has 120)\n" in err
-    window = (Path(diagnostics.__file__).parent / "window.py").read_text(encoding="utf-8")
-    for method in ("_part_name", "_report_wide_parts", "_report_squeezed_parts"):
-        start = window.index(f"def {method}")
-        body = window[start:window.index("\n    def ", start + 1)]
+    for method in ("_part_name", "report_wide_parts", "report_squeezed_parts"):
+        body = method_body(method)
         assert "get_label" not in body and "get_text" not in body and "get_tooltip" not in body, method
-    assert 'return ".".join([type(widget).__name__, *classes])' in window
+    assert 'return ".".join([type(widget).__name__, *classes])' in window_source()
 
 
 def test_stop_tracking_reads_the_programs_again(setup, tmp_path):

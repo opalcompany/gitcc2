@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 
-from gi.repository import Adw, Gdk, Gio, GObject, Gtk, Pango
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from gitcc.git.models import ChangeSet, Outgoing, RepoState
 from gitcc.git.push_plan import (
@@ -28,10 +28,10 @@ from gitcc.git.push_plan import (
 )
 from gitcc.git.repo import Repo
 from gitcc.git.runner import GitError, display_command, explain
-from gitcc.widgets import background, layout, summaries
+from gitcc.widgets import background, layout, summaries, upstream_text
 from gitcc.widgets.summaries import plural
 from gitcc.widgets.branch_css import BranchKind
-from gitcc.widgets.branch_style import STATEMENT, Chip, Sentence, panel, set_group_tint
+from gitcc.widgets.branch_style import STATEMENT, BranchChip, Chip, Sentence, panel, set_group_tint
 from gitcc.widgets.change_tree import TreeItem, build_tree, files_under
 from gitcc.widgets.change_tree_view import ChangeTreeView
 from gitcc.widgets.commit_rows import AllChangesRow, CommitRow
@@ -40,6 +40,7 @@ from gitcc.widgets.menus import popup_menu_at
 from gitcc.widgets.remote_picker import remote_picker, update_remote_picker
 from gitcc.widgets.status_stack import StatusStack
 from gitcc.widgets.type_pills import fill_type_pills, type_pills_box
+from gitcc.widgets.wrap_box import WrapBox
 
 
 class PushPage(Adw.Bin):
@@ -90,7 +91,7 @@ class PushPage(Adw.Bin):
             checkable=False,
             empty_title="No files",
             empty_description="The selected commits change no files.",
-            menu=[("Show in the Files page", "files")],
+            menu=[("Show in Workspace", "files")],
         )
         self._tree.connect("selection-changed", self._on_file_selected)
         self._tree.connect("row-action", lambda _t, _action, item: self.emit("show-in-files-requested", item.path))
@@ -138,22 +139,40 @@ class PushPage(Adw.Bin):
                        css_classes=[STATEMENT],
                        margin_start=layout.PAGE_MARGIN, margin_end=layout.PAGE_MARGIN,
                        margin_top=layout.GAP, margin_bottom=layout.GAP)
-        self._title = Sentence()
-        card.append(self._title)
-        # Every push URL, always listed, also when there is one (CLAUDE.md §4.5).
+        # One row (owner, 2026-12-15): the sentence on the left, where the push goes on
+        # the right; stacked in a narrow window (set_narrow).
+        self._title_row = Gtk.Box(spacing=layout.GAP)
+        self._title = Sentence(hexpand=True, valign=Gtk.Align.CENTER)
+        self._title_row.append(self._title)
+        card.append(self._title_row)
+        # Every push URL, always listed, also when there is one (CLAUDE.md §4.5). One
+        # line (milestone 30): "Pushes to: ☁ origin · git@host:x.git ▾", several URLs
+        # side by side, wrapping only when they do not fit; never folded or
+        # ellipsized (§3: every push URL visible).
         urls = Gtk.Box(spacing=layout.GAP, css_classes=["gitcc-frame", BranchKind.REMOTE.css_class],
-                       halign=Gtk.Align.START)
-        self._urls_caption = Gtk.Label(label="Pushes to:", xalign=0, valign=Gtk.Align.START,
+                       halign=Gtk.Align.END, valign=Gtk.Align.CENTER, hexpand=False)
+        self._urls_caption = Gtk.Label(label="Pushes to:", xalign=0, valign=Gtk.Align.CENTER,
                                        css_classes=["caption-heading"])
         urls.append(self._urls_caption)
-        self._urls = Gtk.Label(xalign=0, selectable=True, wrap=True, css_classes=["monospace"])
+        self._urls = WrapBox(spacing=layout.INNER, valign=Gtk.Align.CENTER)
+        self._urls_shown: tuple | None = None  # (remote, urls) the line was built for
         urls.append(self._urls)
         # Where the push goes can be changed right here: the same remote selection as
         # the branch bar's and the remote box's (every page follows).
         self._picker = remote_picker()
         urls.append(self._picker)
         self._urls_box = urls
-        card.append(urls)
+        self._title_row.append(urls)
+        # The branch on other remotes too (milestone 30): the target is a choice seen,
+        # not a default missed; one click pushes there instead.
+        self._also = Gtk.Box(spacing=layout.INNER, visible=False)
+        self._also.append(Gtk.Image(icon_name="dialog-information-symbolic"))
+        self._also_label = Gtk.Label(xalign=0, wrap=True)
+        self._also.append(self._also_label)
+        self._also_buttons = Gtk.Box(spacing=layout.INNER)
+        self._also.append(self._also_buttons)
+        self._also_shown: tuple | None = None
+        card.append(self._also)
         # The files in the tree, counted by type (milestone 20; widgets/type_pills.py).
         self._types = type_pills_box()
         card.append(self._types)
@@ -240,8 +259,12 @@ class PushPage(Adw.Bin):
         set_group_tint(self._header, group_color)
 
     def set_narrow(self, narrow: bool) -> None:
-        """Narrow window (M5): commits and files above, the diff below."""
+        """Narrow window (M5): commits and files above, the diff below; the push URLs
+        under the sentence, at the left."""
         self._body.set_orientation(Gtk.Orientation.VERTICAL if narrow else Gtk.Orientation.HORIZONTAL)
+        self._title_row.set_orientation(Gtk.Orientation.VERTICAL if narrow else Gtk.Orientation.HORIZONTAL)
+        self._title_row.set_spacing(layout.INNER if narrow else layout.GAP)
+        self._urls_box.set_halign(Gtk.Align.START if narrow else Gtk.Align.END)
 
     def focus_default(self) -> None:
         """Initial focus (F18): the outgoing commits, else the status page's button."""
@@ -258,6 +281,12 @@ class PushPage(Adw.Bin):
     @property
     def busy(self) -> bool:
         return self._busy
+
+    @property
+    def outgoing(self) -> Outgoing | None:
+        """The outgoing commits listed for exactly the current push (the push
+        summary's files and commits), else None."""
+        return self._outgoing if outgoing_matches(self._plan, self._outgoing) else None
 
     # -- loading ------------------------------------------------------------------
 
@@ -462,7 +491,8 @@ class PushPage(Adw.Bin):
         self._title.set_parts(title)
         self._urls_caption.set_label(f"Pushes to {len(plan.urls)} push URLs:" if plan.many_urls
                                      else "Pushes to:")
-        self._urls.set_label("\n".join(plan.urls) or "(no push URL configured)")
+        self._fill_urls(plan.remote, plan.urls)
+        self._fill_also(plan.local, upstream_text.also_on(self._state, plan.local, plan.remote))
 
         self._command.set_label(display_command(["git", *plan.args()]))
         self._command.set_visible(True)
@@ -502,6 +532,36 @@ class PushPage(Adw.Bin):
                     "No new commits", f"Pushing creates {plan.target} pointing at the same commit as {plan.local}.")
         else:
             self._stack.show_body()
+
+    def _fill_urls(self, remote: str | None, urls: tuple[str, ...]) -> None:
+        """"☁ origin · url · url": the remote's chip, then every push URL (already
+        redacted by the plan), each selectable; rebuilt only when they change."""
+        key = (remote, urls)
+        if key == self._urls_shown:
+            return
+        self._urls_shown = key
+        self._urls.remove_all()
+        if remote:
+            self._urls.append(BranchChip(remote, BranchKind.REMOTE))
+        for url in urls or ("(no push URL configured)",):
+            self._urls.append(Gtk.Label(label="·", css_classes=["dim-label"]))
+            self._urls.append(Gtk.Label(label=url, xalign=0, selectable=True, wrap=True,
+                                        wrap_mode=Pango.WrapMode.WORD_CHAR, css_classes=["monospace"]))
+
+    def _fill_also(self, local: str | None, remotes: tuple[str, ...]) -> None:
+        """"develop is also on nas  [Push to nas instead]" (milestone 30)."""
+        self._also.set_visible(bool(remotes and local))
+        key = (local, remotes)
+        if key == self._also_shown or not remotes or not local:
+            return
+        self._also_shown = key
+        self._also_label.set_label(upstream_text.also_on_text(local, remotes))
+        while (child := self._also_buttons.get_first_child()) is not None:
+            self._also_buttons.remove(child)
+        for name in remotes:
+            button = Gtk.Button(label=f"Push to {name} instead", valign=Gtk.Align.CENTER,
+                                action_name="win.select-remote", action_target=GLib.Variant("s", name))
+            self._also_buttons.append(button)
 
     def _on_push_clicked(self, *_args) -> None:
         out = self._outgoing

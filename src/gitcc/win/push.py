@@ -1,0 +1,236 @@
+"""Pushing (CLAUDE.md §3 "Pushing", §4.5, §4.15): the sensitive files check on every
+path inside the commits, new push URLs confirmed, pushes to another branch or to
+several URLs confirmed, then Repo.push / GroupRepo.push, which check the URLs, the
+tip and the remote branches again right before git runs. Moved verbatim from
+window.py (refactoring R4): the data-flow guarantee depends on this file.
+"""
+
+from __future__ import annotations
+
+from gi.repository import Adw
+
+from gitcc import config
+from gitcc.git import repo_set
+from gitcc.git.group_repo import GroupRepo
+from gitcc.git.models import Outgoing
+from gitcc.git.push_plan import PushPlan, new_destinations
+from gitcc.git.repo import PushChangedError
+from gitcc.git.runner import GitError
+from gitcc.git.sensitive import sensitive_paths
+from gitcc.widgets import background, dialogs, summaries
+from gitcc.widgets.confirm_dialog import show_summary
+from gitcc.widgets.confirm_text import push_summary
+from gitcc.widgets.upstream_text import also_on
+
+
+class PushMixin:
+    """Uses: repo, settings, toast, _run, _group, _stack, _push_page,
+    _group_push_page, _mark_outcome."""
+
+    def _push_shortcut(self) -> None:
+        """Ctrl+Shift+P: open the Push page and push from there, so the same
+        confirmation rules apply as for the button."""
+        self._stack.set_visible_child_name("push")
+        if self._group is not None:
+            self._group_push_page.request_push()
+        else:
+            self._push_page.request_push()
+
+    # -- one repository -----------------------------------------------------------------
+
+    def _on_push_requested(self, _page, plan: PushPlan, count: int) -> None:
+        """Push from the Push page. First the sensitive files check on every path
+        inside the commits (CLAUDE.md §4.5), then the push confirmation if needed."""
+        patterns = config.current().sensitive_patterns()
+        risky = sensitive_paths(plan.sent_paths, patterns) if patterns is not None else []
+        if not risky:
+            self._check_destinations(plan, count)
+            return
+        later = set(plan.history_only)
+        # Every file, H files marked (M9): deleted again, but inside the commits.
+        shown = [(p, "H · inside the commits") if p in later else p for p in risky]
+        dialogs.confirm(
+            self, "The commits contain files that may hold secrets",
+            (f"{summaries.plural(len(risky), 'file')} inside the commits to push "
+             f"{'has' if len(risky) == 1 else 'have'} a name often used for passwords or keys. "
+             f"The push sends {'its' if len(risky) == 1 else 'their'} content to {plan.remote}, "
+             "also for files that a later commit deletes."),
+            ("push", "Push anyway"), lambda: self._check_destinations(plan, count),
+            dialogs.item_list(shown), dialogs.explanation(
+                "Names are checked against safety.sensitive_patterns in the configuration file "
+                "(.env, SSH keys, *.pem, *.key, …).", "Details"),
+            on_cancel=lambda: self._push_page.set_busy(False))
+
+    def _check_destinations(self, plan: PushPlan, count: int) -> None:
+        """A push URL that the last push from gitcc to this remote did not have
+        (changed outside gitcc: a hand edit, another program) is confirmed first,
+        naming the old and the new places (push_plan.new_destinations)."""
+        known = self.settings.known_push_urls(self.repo.root, plan.remote) if self.repo else None
+        new = new_destinations(known, plan.urls)
+        if not new:
+            self._confirm_push(plan, count)
+            return
+        dialogs.confirm(
+            self, f"{plan.remote} points somewhere new",
+            (f"Since your last push from gitcc, the push URLs of {plan.remote} changed. If "
+             "you did not change them yourself, someone or something else did: check "
+             "before sending anything there."),
+            ("push", "Push to the new URLs"), lambda: self._confirm_push(plan, count),
+            dialogs.titled_list("This push would go to", [(u, "new") if u in new else u for u in plan.urls]),
+            dialogs.titled_list("Your last push went to", list(known or ()) or ["(none)"]),
+            on_cancel=lambda: self._push_page.set_busy(False))
+
+    def _confirm_push(self, plan: PushPlan, count: int) -> None:
+        """The push summary, every time (owner, 2026-12-15; confirm_text.push_summary):
+        from which branch to which remote branch at every push URL (CLAUDE.md §3),
+        files by type, who the commits name. A push into a branch that is not the
+        upstream, or to several push URLs, is a warning in it (it was a dialog of its
+        own): then Cancel is the default."""
+        background.start(self._summarize_push(plan, count, self._push_page.outgoing))
+
+    async def _summarize_push(self, plan: PushPlan, count: int, out: Outgoing | None) -> None:
+        repo = self.repo
+        people: tuple[tuple[str, str], ...] | None = ()
+        if repo is not None and out is not None:
+            try:
+                people = await repo.commit_people(out.revs)
+            except GitError:
+                people = None  # said as a warning: the names were not checked
+        if repo is None or repo is not self.repo or out is None:
+            self._push_page.set_busy(False)
+            return
+        state = repo.state
+        email = state.identity.email.value if state is not None and state.identity.email else None
+        files = out.changes.files if out.changes is not None else ()
+        summary = push_summary(plan, count, out.truncated, files, people, email,
+                               also_on(state, plan.local, plan.remote))
+        show_summary(self, summary, lambda: self._run(lambda: self._push(plan, count)),
+                     on_cancel=lambda: self._push_page.set_busy(False))
+
+    async def _push(self, plan: PushPlan, count: int) -> None:
+        if not self.repo:
+            self._push_page.set_busy(False)
+            return
+        try:
+            # The URLs and the commit shown are checked again right before pushing
+            # (CLAUDE.md §3, data-flow guarantee).
+            await self.repo.push(plan.local, plan.remote, plan.remote_branch, plan.set_upstream,
+                                 expected_urls=plan.urls, expected_tip=plan.tip,
+                                 expected_remote_refs=plan.remote_refs)
+        except PushChangedError as exc:
+            self.repo.request_refresh()  # the page lists the commits and URLs as they are now
+            body = str(exc)
+            if exc.urls:
+                self._push_page.show_changed_urls(plan.remote, exc.urls)
+                body += f"\n\nPush URLs of {plan.remote} now:\n" + "\n".join(f"• {u}" for u in exc.urls)
+            self._mark_outcome("failed")
+            dialogs.inform(self, "Nothing was pushed", body)
+            return
+        except GitError as exc:
+            if not plan.many_urls:
+                raise
+            # Audit M10: with several push URLs git sends to each in turn; the ones
+            # before the failure already have the commits. Said, not hidden.
+            self.repo.request_refresh()
+            self._mark_outcome("failed")
+            dialogs.inform(self, f"Push to {plan.remote} failed part way",
+                           (f"Git sends to the push URLs of {plan.remote} one after the other. The URLs before "
+                            "the one that failed already have the commits; Git's message below names the one "
+                            "that failed."),
+                           dialogs.item_list(list(plan.urls)), dialogs.monospace_text(str(exc)))
+            return
+        finally:
+            self._push_page.set_busy(False)
+        # The places this push went to: a new one is confirmed next time.
+        if self.repo:
+            self.settings.set_known_push_urls(self.repo.root, plan.remote, plan.urls)
+        self._mark_outcome("pushed")
+        if count == 0:
+            self.toast(f"Created {plan.target}")
+        else:
+            self.toast(f"Pushed {summaries.plural(count, 'commit')} to {plan.target}")
+
+    # -- linked group -------------------------------------------------------------------
+
+    def _on_group_push_requested(self, _page, items: list) -> None:
+        """Group push (M17): one confirmation for the whole push, one section per
+        project (branch → remote branch, commits, every push URL), with what needs
+        attention first and marked: files that may hold secrets, new destinations,
+        several push URLs, a target that is not the upstream. Then GroupRepo.push,
+        where each project's checks run again right before its push."""
+        group = self._group
+        pushing = [i for i in items if i.will_push]
+        if group is None or not pushing:
+            self._group_push_page.set_busy(False)
+            return
+        patterns = config.current().sensitive_patterns()
+        attention: list = []
+        sections: list = []
+        for item in pushing:
+            plan = item.plan
+            repo = group.member(item.label)
+            known = self.settings.known_push_urls(repo.root, plan.remote)
+            new = new_destinations(known, plan.urls)
+            risky = sensitive_paths(plan.sent_paths, patterns) if patterns else []
+            later = set(plan.history_only)
+            attention += [(f"{item.label}/{p}", "H · may hold secrets" if p in later else "may hold secrets")
+                          for p in risky]
+            attention += [(f"{item.label}: {u}", "new push URL") for u in new]
+            if plan.many_urls:
+                attention.append((f"{item.label}: {plan.remote} has {len(plan.urls)} push URLs", "all of them"))
+            if plan.other_branch:
+                tracks = f"tracks {plan.upstream}" if plan.upstream else "has no upstream"
+                attention.append((f"{item.label}: {plan.target} is not the upstream ({plan.local} {tracks})",
+                                  "other branch"))
+            urls = [(u, "new") if u in new else u for u in plan.urls] or ["(no URL configured)"]
+            sections.append(dialogs.titled_list(f"{item.label} · {plan.local} → {item.status}", urls))
+        skipped = [(i.label, i.status) for i in items if not i.will_push]
+        commits = sum(i.count for i in pushing)
+        parts = []
+        if attention:
+            parts.append(dialogs.titled_list(f"Check these first · {len(attention)}", attention))
+        parts += sections
+        if skipped:
+            parts.append(dialogs.titled_list(f"Not pushed · {len(skipped)}", skipped, monospace=False))
+
+        def push() -> None:
+            if self._group is group:
+                self._run(lambda: self._group_push(group, items))
+            else:
+                self._group_push_page.set_busy(False)
+
+        # Nothing to check first: the push is the default (Enter).
+        dialogs.confirm(
+            self, f"Push {summaries.plural(commits, 'commit')} in {summaries.plural(len(pushing), 'project')}?",
+            ("One push per project, never forced. Each is checked again right before it runs "
+             "(push URLs, branch tip, remote branches): a project that changed is not pushed, "
+             "the others go on."),
+            ("push", f"Push to {summaries.plural(len(pushing), 'project')}"), push, dialogs.stack(*parts),
+            appearance=Adw.ResponseAppearance.DESTRUCTIVE if attention else Adw.ResponseAppearance.SUGGESTED,
+            default_action=not attention, on_cancel=lambda: self._group_push_page.set_busy(False))
+
+    async def _group_push(self, group: GroupRepo, items: list) -> None:
+        try:
+            results = await group.push(items)
+        finally:
+            self._group_push_page.set_busy(False)
+        by_label = {i.label: i for i in items}
+        done = [r for r in results if r.status is repo_set.Status.DONE]
+        failed = [r for r in results if r.status is repo_set.Status.FAILED]
+        for result in done:
+            # The places this push went to: a new one is confirmed next time.
+            plan = by_label[result.project].plan
+            self.settings.set_known_push_urls(group.member(result.project).root, plan.remote, plan.urls)
+        if not failed:
+            self._mark_outcome("pushed")
+            self.toast(f"Pushed {summaries.join_names([r.project for r in done])}")
+            return
+        self._mark_outcome("failed")
+        # Retry lists every project again and asks again before pushing anything.
+        dialogs.project_results(
+            self, "The group push did not finish",
+            (f"Pushed: {summaries.join_names([r.project for r in done]) or 'no project'}. Not pushed: "
+             f"{summaries.join_names([r.project for r in failed])}. Nothing was undone. Retry "
+             "lists every project again and asks before pushing what is left."),
+            [(f"{r.project}: {r.message}", r.status.value) for r in results],
+            lambda: self._group is group and self._group_push_page.request_push())

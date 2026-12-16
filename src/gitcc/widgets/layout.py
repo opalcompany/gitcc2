@@ -24,7 +24,7 @@ SCREEN_SHARE = 0.9  # a default window larger than the monitor is reduced to 90 
 PAGES_MIN = 1040
 PAGES_FLOOR = 820  # below this the pages use their narrow layouts anyway
 # Wider than this, the window's parts have a layout bug (a row that never wraps):
-# reported on stderr with the parts (window._report_wide_parts).
+# reported on stderr with the parts (layout_report.LayoutReport.report_wide_parts).
 TOO_WIDE = 2 * PAGES_MIN
 PAGES_MARGIN = 24  # room for rounding and for a scrollbar
 

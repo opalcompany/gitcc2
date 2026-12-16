@@ -1,21 +1,23 @@
-"""Files page (full spec §9 "Files page", mockup M26, approved 2026-12-07): every file
-of the current branch, then per file its versions, its history and its content. The
-dual of the explorer: there branch → commits → files, here file → versions and the
-commits that changed it.
+"""The panel on one file (M27 step W2; full spec §9 "M27 Workspace"): the right half
+of the Files page, made a part of its own so the Workspace page can take it.
 
-    header      "Files on [current branch] · 412 files · 3 changed" (group tint)
-    left        the Commit page's filter bar (Unchanged on here) and a read-only tree
-                (nothing is staged here: that is the Commit page's job)
-    right       the selected file: ( Versions │ History │ Content ), its preview
+    title       "src/app.py · M"
+    tabs        ( Changes │ Content │ Versions │ History )   Changes only with `changes`
+    body        Changes: the diff pane (the page fills it: DiffView, `diff`)
+                Content: the version last chosen in Versions or History, at first
+                         the file on disk (a file deleted earlier: as of its last
+                         commit)
+                Versions / History: their list above, the preview below
+    actions     Open commit…   Use this version…   (not on Changes)
 
-Built: the page, the tree, the filters (F1), Versions (F2: versions_list.py), History
-(F3: history_list.py), Content (the version last chosen in either, at first the file
-on disk), the actions (F4) and the Deleted filter (F5).
+A tab that does not apply is insensitive, its reason in the tooltip, and the panel
+shows the first tab that does (file_tabs.py, the rules: a folder has only its
+changes, with `changes`, else each tab says "select a file"; an untracked file has
+no other versions and no history yet).
 
-A linked group (full spec §9 "Files page", group mode): one tree with the projects as
-root folders, as the Commit page, and project chips narrowing it, as the explorer. A
-file belongs to one project: Versions, History, Content and the actions are that
-project's, run on its own Repo with the path inside it (`_target`).
+Group mode: the page's repository is a GroupRepo and paths are group paths; a file's
+tabs and actions run in its project's own Repo with the path inside it (`_target`).
+Nothing here runs git directly: Repo does.
 """
 
 from __future__ import annotations
@@ -23,106 +25,73 @@ from __future__ import annotations
 from gi.repository import Adw, GObject, Gtk
 
 from gitcc.git.file_versions import DISK, FileVersion, FileVersions, HistoryEntry
-from gitcc.git.group_repo import GroupRepo, per_project
-from gitcc.git.models import RepoState
+from gitcc.git.group_repo import GroupRepo
+from gitcc.git.models import FileChange
 from gitcc.git.repo import Repo
 from gitcc.git.runner import GitError, explain
-from gitcc.widgets import background, layout, summaries
-from gitcc.widgets.branch_css import BranchKind
-from gitcc.widgets.branch_style import STATEMENT, Chip, Dim, Sentence, panel, set_group_tint
-from gitcc.widgets.change_tree import TreeItem, build_tree, files_under
-from gitcc.widgets.change_tree_view import ChangeTreeView
-from gitcc.widgets.commit_filter import BOXES, DELETED_BOX, Filter, Kind
-from gitcc.widgets.file_preview import FilePreview
+from gitcc.widgets import background, layout
+from gitcc.widgets.change_tree import TreeItem
+from gitcc.widgets.diff_view import DiffView
 from gitcc.widgets.explorer_commit import CommitView
-from gitcc.widgets.filter_bar import FilterBar, filter_section
-from gitcc.widgets.kind_files import KindFiles
+from gitcc.widgets.file_preview import FilePreview
+from gitcc.widgets.file_tabs import CHANGES, HISTORY, TABS, VERSIONS, shown_tab, tab_problems
 from gitcc.widgets.history_list import HistoryList
 from gitcc.widgets.versions_list import VersionsList
 
-# Every file of the branch at first (M26): Unchanged on, Ignored and Deleted off.
-START = Filter(kinds=frozenset({Kind.CHANGES, Kind.UNTRACKED, Kind.UNCHANGED}))
-BOXES_HERE = (*BOXES, DELETED_BOX)  # the Commit page's boxes, and Deleted
-TABS = (("versions", "Versions", "The file on disk, in your last commit and on every branch"),
-        ("history", "History", "The commits that changed the file, on this branch or on every branch"),
-        ("content", "Content", "The file at the version chosen in Versions or History (at first: on disk)"))
 
-
-class FilesPage(Adw.Bin):
-    __gtype_name__ = "GitccFilesPage"
+class FilePanel(Gtk.Box):
+    __gtype_name__ = "GitccFilePanel"
 
     __gsignals__ = {
         "toast": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         # (path, source: a full commit id or a full branch ref, its name for the
-        # confirmation): "Use this version…" (the window asks and runs it, F4)
+        # confirmation): "Use this version…" (the window asks and runs it)
         "use-version-requested": (GObject.SignalFlags.RUN_FIRST, None, (str, str, str)),
     }
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, changes: bool = False, start: str | None = None):
+        """`changes`: with the Changes tab (the diff pane, filled by the page).
+        `start`: the tab at first (default the first one)."""
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=layout.INNER,
+                         margin_start=layout.GAP, margin_end=layout.GAP, margin_top=layout.INNER)
+        self._tabs = tuple(name for name, _l, _t in TABS if changes or name != CHANGES)
         self._repo: Repo | GroupRepo | None = None
-        self._state: RepoState | None = None
-        self._status_changes: list = []
-        self._filter = START
-        self._extra = KindFiles(self._render_tree, lambda text: self.emit("toast", text))
+        self._status_changes: list[FileChange] = []
         self._selected: TreeItem | None = None
+        self._folder_text = ""
         self._token = 0
-        self._tab = "versions"
+        self._wanted = start if start in self._tabs else self._tabs[0]  # the tab the user chose
+        self._tab = self._wanted  # the tab shown
+        self._syncing = False  # while the tab buttons follow `_tab`
         self._versions: FileVersions | None = None  # of the selected file
         self._version: FileVersion | None = None  # chosen in Versions (None: on disk)
         self._chosen: FileVersion | HistoryEntry | None = None  # last chosen anywhere: Content shows it
-        self._reveal: str | None = None  # "Show in Files": selected once the tree has it
 
-        # -- header: what the page shows, the totals never filtered ----------------------
-        self._header_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2,
-                                   margin_start=layout.PAGE_MARGIN, margin_end=layout.PAGE_MARGIN,
-                                   margin_top=layout.GAP, margin_bottom=layout.INNER, css_classes=[STATEMENT])
-        self._heading = Sentence()
-        self._header_box.append(self._heading)
-
-        # -- left: filters and the tree ---------------------------------------------------
-        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        title_row = Gtk.Box(spacing=6, margin_start=layout.GAP, margin_end=layout.INNER,
-                            margin_top=layout.INNER, margin_bottom=layout.INNER)
-        self._tree_title = Gtk.Label(label="Files", xalign=0, hexpand=True, css_classes=["heading"])
-        title_row.append(self._tree_title)
-        self._tree = ChangeTreeView(checkable=False, empty_title="No files yet",
-                                    empty_description="This branch has no files.", kind_colors=True)
-        self._tree.connect("selection-changed", self._on_selected)
-        for button in self._tree.expand_buttons():
-            title_row.append(button)
-        left.append(title_row)
-        # Group mode: whose files the tree shows, from the pills of the context band
-        # (owner, 2026-12-08; the header's totals stay whole).
-        self._projects: set[str] | None = None
-        self._filter_bar = FilterBar(START, BOXES_HERE)
-        self._filter_bar.connect("changed", self._on_filter_changed)  # above both panels
-        self._tree.set_vexpand(True)
-        left.append(self._tree)
-
-        # -- right: the selected file ----------------------------------------------------
-        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=layout.INNER,
-                        margin_start=layout.GAP, margin_end=layout.GAP, margin_top=layout.INNER)
         self._file_title = Gtk.Label(xalign=0, wrap=True, selectable=True, css_classes=["heading"])
-        right.append(self._file_title)
+        self.append(self._file_title)
         switcher = Gtk.Box(css_classes=["linked"], halign=Gtk.Align.START)
         first = None
         self._tab_buttons: dict[str, Gtk.ToggleButton] = {}
         for name, label, tooltip in TABS:
+            if name not in self._tabs:
+                continue
             button = Gtk.ToggleButton(label=label, tooltip_text=tooltip, group=first, active=name == self._tab)
-            button.connect("toggled", lambda b, n=name: b.get_active() and self._set_tab(n))
+            button.connect("toggled", lambda b, n=name: b.get_active() and self._on_tab_clicked(n))
             first = first or button
             switcher.append(button)
             self._tab_buttons[name] = button
-        right.append(switcher)
+        self.append(switcher)
+
+        # Changes: the diff pane; the page shows the selection's diff in it.
+        self.diff = DiffView()
         self._versions_list = VersionsList()
         self._versions_list.connect("selected", self._on_version_selected)
         self._history_list = HistoryList()
         self._history_list.connect("selected", self._on_history_selected)
         self._history_list.connect("mode-changed", lambda *_: self._show_selected())
         self._lists = Gtk.Stack()
-        self._lists.add_named(self._versions_list, "versions")
-        self._lists.add_named(self._history_list, "history")
+        self._lists.add_named(self._versions_list, VERSIONS)
+        self._lists.add_named(self._history_list, HISTORY)
         below = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=layout.INNER)
         self._caption = Gtk.Label(xalign=0, wrap=True, css_classes=["caption-heading"])
         below.append(self._caption)
@@ -131,132 +100,95 @@ class FilesPage(Adw.Bin):
         self._right_paned = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL, start_child=self._lists,
                                       end_child=below, position=260, vexpand=True,
                                       shrink_start_child=False, shrink_end_child=False)
-        right.append(self._right_paned)
-        # The file actions (F4), bottom right (§4.16): on the version chosen.
-        actions = Gtk.Box(spacing=layout.INNER, halign=Gtk.Align.END, margin_bottom=layout.INNER)
+        self._body = Gtk.Stack(vexpand=True)
+        self._body.add_named(self.diff, CHANGES)
+        self._body.add_named(self._right_paned, "file")
+        self.append(self._body)
+        # The file actions, bottom right (§4.16): on the version chosen.
+        self._actions = Gtk.Box(spacing=layout.INNER, halign=Gtk.Align.END, margin_bottom=layout.INNER)
         self._open_commit = Gtk.Button(label="Open commit…", sensitive=False,
                                        tooltip_text="The whole commit chosen in History, read-only")
         self._open_commit.connect("clicked", lambda *_: self._on_open_commit())
-        actions.append(self._open_commit)
+        self._actions.append(self._open_commit)
         self._use_version = Gtk.Button(label="Use this version…", sensitive=False, css_classes=["suggested-action"],
                                        tooltip_text="Put the version chosen in Versions or History on disk, "
                                                     "ready to commit")
         self._use_version.connect("clicked", lambda *_: self._on_use_version())
-        actions.append(self._use_version)
-        right.append(actions)
-
-        self._paned = Gtk.Paned(start_child=panel(left, start=0, end=layout.INNER),
-                                end_child=panel(right, start=layout.INNER, end=0), position=420,
-                                shrink_start_child=False, shrink_end_child=False,
-                                margin_start=layout.PAGE_MARGIN, margin_end=layout.PAGE_MARGIN,
-                                margin_bottom=layout.INNER, vexpand=True)
-        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        page.append(self._header_box)
-        page.append(filter_section(self._filter_bar))  # the whole width (owner, 2026-12-08)
-        page.append(self._paned)
-        self.set_child(page)
+        self._actions.append(self._use_version)
+        self.append(self._actions)
+        self._apply_tab()
         self._show_nothing_selected()
 
     # -- public API --------------------------------------------------------------------
 
+    @property
+    def tab(self) -> str:
+        """The tab shown."""
+        return self._tab
+
     def set_repo(self, repo: Repo | GroupRepo | None) -> None:
         """Another repository opened (or closed), or group mode on or off."""
-        group = repo if isinstance(repo, GroupRepo) else None
         self._repo = repo
         self._token += 1  # what is still being read belongs to the one before
-        self._extra.set_repo(repo)
-        self._projects = None
-        self._tree.reset()  # the whole branch: every folder closed at first
         self._selected = self._versions = self._version = self._chosen = None
         self._history_list.clear_choice()
+        self.diff.show_message("No file selected", "Select a file or folder to see its changes.")
         self._show_nothing_selected()
 
-    def update(self, state: RepoState | None) -> None:
-        """After every refresh of the open repository; in group mode the group's
-        combined state (every project's changes under its label)."""
-        if self._repo is None:
-            return
-        self._state = state
-        self._status_changes = [] if state is None else [c for c in state.status.changes if c.kind != "ignored"]
-        self._render_tree()
-        # The unchanged files are always read: the header counts every file.
-        self._extra.load(self._filter.kinds | {Kind.UNCHANGED})
+    def set_status(self, changes: list[FileChange]) -> None:
+        """The status's changes (group paths in group mode), after every refresh."""
+        self._status_changes = changes
+
+    def select(self, item: TreeItem | None, folder_text: str = "") -> None:
+        """The page's selection changed. Another file goes back to its file on disk,
+        nothing chosen. `folder_text`: what a folder's tabs say ("12 files · select a
+        file"), when there is no Changes tab."""
+        if item is None or self._selected is None or item.path != self._selected.path:
+            self._versions = self._version = self._chosen = None
+            self._history_list.clear_choice()
+        self._selected = item
+        self._folder_text = folder_text
         self._show_selected()
 
-    def set_group(self, group_color: str | None) -> None:
-        set_group_tint(self._header_box, group_color)
+    def reload(self, folder_text: str | None = None) -> None:
+        """After a refresh: the selected file read again in the tab shown."""
+        if folder_text is not None:
+            self._folder_text = folder_text
+        self._show_selected()
 
-    def set_projects_shown(self, shown: set[str] | None) -> None:
-        """Group mode: the projects the pills of the context band show, None for all."""
-        self._projects = shown
-        self._render_tree()
+    def set_tab(self, name: str) -> None:
+        """Choose a tab (Show history, Show in Workspace: History)."""
+        if name in self._tabs:
+            self._wanted = name
+            self._show_selected()
 
-    def set_narrow(self, narrow: bool) -> None:
-        self._paned.set_orientation(Gtk.Orientation.VERTICAL if narrow else Gtk.Orientation.HORIZONTAL)
+    # -- tabs --------------------------------------------------------------------------
 
-    def focus_default(self) -> None:
-        self._tree.focus_list()
-
-    def reveal(self, path: str) -> None:
-        """"Show in Files" (Commit and Push pages, F4): select `path` in the tree, its
-        folders opened, with its History; once the tree has it (the unchanged files
-        are read in the background)."""
-        self._reveal = path
-        self._tab_buttons["history"].set_active(True)
-        self._try_reveal()
-
-    def _try_reveal(self) -> None:
-        if self._reveal is not None and self._tree.select_path(self._reveal):
-            self._reveal = None
-
-    # -- the tree ----------------------------------------------------------------------
-
-    def _render_tree(self) -> None:
-        """The files the filter shows; `everything` always holds the unchanged ones
-        too (the header and the Unchanged toggle count them). In group mode the
-        project filter of the context band narrows the tree and the toggles' counts,
-        never the header."""
-        f = self._filter
-        everything = self._extra.everything(self._status_changes, f.kinds | {Kind.UNCHANGED})
-        projects = self._projects
-        if projects is None or not isinstance(self._repo, GroupRepo):
-            mine = everything
-        else:
-            mine = [c for label, changes in per_project(everything, self._repo.labels).items()
-                    if label in projects for c in changes]
-        shown = [c for c in mine if f.shows(c)]
-        self._filter_bar.show_counts(mine, self._extra.read, len(shown))
-        self._tree.set_tree(build_tree(shown))
-        self._update_heading(everything)
-        self._try_reveal()
-
-    def _update_heading(self, everything: list) -> None:
-        state = self._state
-        self._header_box.set_visible(state is not None)
-        if state is None:
+    def _on_tab_clicked(self, name: str) -> None:
+        if self._syncing:
             return
-        changed = len(self._status_changes)
-        parts = [f"{summaries.plural(changed, 'changed file')}" if changed else "no changes"]
-        if Kind.UNCHANGED in self._extra.read:
-            parts.insert(0, summaries.plural(len(everything), "file"))
-        group = self._repo if isinstance(self._repo, GroupRepo) else None
-        if group is not None:
-            parts.insert(0, summaries.plural(len(group.labels), "project"))
-        branch = state.head.head
-        if branch:
-            lead = ["Files on", Chip(branch, BranchKind.CURRENT)]
-        elif group is not None:
-            lead = ["Files of the group, its projects not on one branch"]  # combine(): head None
-        else:
-            lead = ["Files at a detached HEAD"]
-        self._heading.set_parts([*lead, Dim(" · ".join(parts))])
+        self._wanted = name
+        self._show_selected()
 
-    def _on_filter_changed(self, *_args) -> None:
-        old, new = self._filter, self._filter_bar.filter
-        self._extra.forget((old.kinds - new.kinds) - {Kind.UNCHANGED})  # unchanged: the header counts them
-        self._filter = new
-        self._render_tree()
-        self._extra.load(new.kinds - old.kinds)
+    def _apply_tab(self) -> None:
+        """Tab buttons, their sensitivity and the body for the selection."""
+        problems = tab_problems(self._selected, CHANGES in self._tabs)
+        self._tab = shown_tab(self._wanted, self._tabs, problems)
+        self._syncing = True
+        try:
+            for name, button in self._tab_buttons.items():
+                button.set_sensitive(name not in problems)
+                tooltip = next(t for n, _l, t in TABS if n == name)
+                button.set_tooltip_text(problems.get(name, tooltip))
+                if name == self._tab and not button.get_active():
+                    button.set_active(True)
+        finally:
+            self._syncing = False
+        self._body.set_visible_child_name(CHANGES if self._tab == CHANGES else "file")
+        self._actions.set_visible(self._tab != CHANGES)
+        self._lists.set_visible(self._tab in (VERSIONS, HISTORY))
+        if self._tab in (VERSIONS, HISTORY):
+            self._lists.set_visible_child_name(self._tab)
 
     # -- the selected file -------------------------------------------------------------
 
@@ -273,24 +205,9 @@ class FilesPage(Adw.Bin):
         return (repo, inside) if inside != "." else None
 
     def _owns(self, repo) -> bool:
-        """`repo` is still the page's repository (or one of its group's projects)."""
+        """`repo` is still the panel's repository (or one of its group's projects)."""
         source = self._repo
         return repo is source or (isinstance(source, GroupRepo) and any(m.repo is repo for m in source.members))
-
-    def _on_selected(self, _tree, item: TreeItem | None) -> None:
-        if item is None or self._selected is None or item.path != self._selected.path:
-            # Another file: back to its file on disk, nothing chosen.
-            self._versions = self._version = self._chosen = None
-            self._history_list.clear_choice()
-        self._selected = item
-        self._show_selected()
-
-    def _set_tab(self, name: str) -> None:
-        self._tab = name
-        self._lists.set_visible(name != "content")
-        if name != "content":
-            self._lists.set_visible_child_name(name)
-        self._show_selected()
 
     def _show_nothing_selected(self) -> None:
         self._file_title.set_label("No file selected")
@@ -301,7 +218,8 @@ class FilesPage(Adw.Bin):
         self._update_actions()
 
     def _show_selected(self) -> None:
-        """The selected file in the current tab, read again (after a refresh too)."""
+        """The selected file in the tab shown, read again (after a refresh too)."""
+        self._apply_tab()
         item = self._selected
         if item is None or self._repo is None:
             self._show_nothing_selected()
@@ -310,10 +228,10 @@ class FilesPage(Adw.Bin):
         self._update_actions()
         letter = f" · {item.change.letter}" if item.change is not None and item.change.letter else ""
         self._file_title.set_label(f"{item.path}/" if item.is_folder else f"{item.path}{letter}")
+        if self._tab == CHANGES:
+            return  # the page fills the diff pane
         if item.is_folder:
-            count = len(files_under(self._extra.everything(self._status_changes, self._filter.kinds),
-                                    item.path, True))
-            text = f"{summaries.plural(count, 'file')} · select a file"
+            text = self._folder_text
             self._caption.set_label("")
             self._versions_list.show_message(f"{item.path}/", text)
             self._history_list.show_message(f"{item.path}/", text)
@@ -324,10 +242,10 @@ class FilesPage(Adw.Bin):
             self._show_nothing_selected()
             return
         repo, path = target
-        if self._tab == "versions":
+        if self._tab == VERSIONS:
             background.start(self._load_versions(repo, path, self._token))
             self._show_version(repo, path, self._version)
-        elif self._tab == "history":
+        elif self._tab == HISTORY:
             background.start(self._load_history(repo, path, self._history_list.all_branches, self._token))
             self._show_history_choice(repo, self._history_list.chosen())
         else:
@@ -371,9 +289,12 @@ class FilesPage(Adw.Bin):
 
     def _show_chosen(self, repo: Repo, path: str) -> None:
         """Content: the version last chosen in Versions or History, as it is; at first
-        the file on disk."""
+        the file on disk, or for a file deleted earlier its last committed version."""
         token, chosen = self._token, self._chosen
-        if chosen is None:
+        if chosen is None and self._deleted_earlier():
+            self._caption.set_label(f"{path} as in its last commit, before it was deleted")
+            background.start(self._show_last_version(repo, path, token))
+        elif chosen is None:
             self._caption.set_label("Your file on disk")
             background.start(self._show_disk(repo, path, token))
         elif isinstance(chosen, FileVersion):
@@ -444,13 +365,46 @@ class FilesPage(Adw.Bin):
         if token == self._token and self._owns(repo):
             self._preview.show_content(content)
 
-    def _untracked(self) -> bool:
-        """The selected file is untracked (the status holds group paths in group mode,
-        as the tree)."""
-        item = self._selected
-        return item is not None and any(c.path == item.path and c.is_untracked for c in self._status_changes)
+    async def _show_last_version(self, repo: Repo, path: str, token: int) -> None:
+        """A file deleted earlier: the newest commit of its history that still has it
+        (the newest one is the deletion)."""
+        try:
+            history = await repo.file_history(path, False)
+            for entry in history.entries[:3]:
+                try:
+                    content = await repo.file_content(entry.commit.oid, entry.path)
+                except (GitError, ValueError):
+                    continue  # the deletion itself: the file is not in that commit
+                if token == self._token and self._owns(repo):
+                    self._caption.set_label(f"{entry.path} as in {entry.commit.short} · {entry.commit.summary}, "
+                                            "before it was deleted")
+                    self._preview.show_content(content)
+                return
+        except (GitError, ValueError) as exc:
+            if token == self._token:
+                self._preview.show_content_message("Cannot show the file", explain(exc))
+            return
+        if token == self._token:
+            self._preview.show_content_message("No earlier version found",
+                                               "Choose a commit in History to see the file as it was then.")
 
-    # -- the file actions (F4) -----------------------------------------------------------
+    def _change(self) -> FileChange | None:
+        """The selected file's entry in the status (group paths in group mode, as the
+        tree), or its own row's (unchanged, ignored, deleted earlier)."""
+        item = self._selected
+        if item is None:
+            return None
+        return next((c for c in self._status_changes if c.path == item.path), item.change)
+
+    def _untracked(self) -> bool:
+        change = self._change()
+        return change is not None and change.is_untracked
+
+    def _deleted_earlier(self) -> bool:
+        item = self._selected
+        return item is not None and item.change is not None and item.change.kind == "removed"
+
+    # -- the file actions ------------------------------------------------------------
 
     def _update_actions(self) -> None:
         """"Use this version…" for the version last chosen (a branch's, or a commit's

@@ -106,9 +106,12 @@ def new_branch_args(name: str, start: str, switch: bool) -> list[str]:
     """`git switch -c` (switch on) or `git branch`, from the local branch `start`.
     --no-track: no upstream whatever branch.autoSetupMerge says; it gets one at its
     first push with the same name (-u, CLAUDE.md §4.5). The start is a full
-    `refs/heads/` name, so a tag or a remote branch with that name never wins."""
+    `refs/heads/` name, so a tag or a remote branch with that name never wins.
+    --no-overwrite-ignore: a switch refuses rather than replace an ignored file
+    (security review 2026-12-14, H1)."""
     if switch:
-        return ["switch", "--no-track", "-c", name, "--end-of-options", f"refs/heads/{start}"]
+        return ["switch", "--no-track", "--no-overwrite-ignore", "-c", name, "--end-of-options",
+                f"refs/heads/{start}"]
     return ["branch", "--no-track", "--end-of-options", name, f"refs/heads/{start}"]
 
 

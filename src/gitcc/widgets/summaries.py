@@ -92,6 +92,23 @@ def status_totals(changes: Iterable[FileChange]) -> str:
     return " · ".join(parts)
 
 
+_SCOPE_LABELS = {
+    "local": "repo config",
+    "worktree": "worktree config",
+    "global": "global",
+    "system": "system",
+    "command": "command line",
+}
+
+
+def identity_scope(name, email) -> str:
+    """Where the identity comes from, in words: "repo config", "global",
+    "repo config/global" when the two differ (ConfigValue's scope). The band's
+    identity and the commit summary (2026-12-15)."""
+    scope = name.scope if name.scope == email.scope else f"{name.scope}/{email.scope}"
+    return "/".join(_SCOPE_LABELS.get(part, part) for part in scope.split("/"))
+
+
 def join_names(names: Sequence[str]) -> str:
     """"a", "a and b", "a, b and c"."""
     if len(names) < 2:
@@ -126,9 +143,9 @@ def moved_text(name: str, joined: str | None, left: str | None, left_was_linked:
 
 
 def next_shown(shown: set[str] | None, label: str, labels: Sequence[str], add: bool) -> set[str] | None:
-    """The project filter after a click on a pill of the context band (owner,
-    2026-12-08). None = every project. A click shows only that project (with 20 a
-    click beats 19), a click on the only one shown shows all again; `add`
+    """The project filter after a click on a project's row in the sidebar (owner,
+    2026-12-08 for the band's pills, M28 for the rows). None = every project. A
+    click shows only that project (with 20 a click beats 19), a click on the only one shown shows all again; `add`
     (Ctrl+click) adds or removes it. Never nothing: removing the last shows all."""
     if not add:
         return None if shown == {label} else {label}
@@ -186,26 +203,6 @@ def added_text(name: str, group: str | None, unlinked: Sequence[str]) -> str:
 
 
 # -- group mode (full spec §9, mockup M16) ----------------------------------------------
-
-
-def group_totals(by_project: Mapping[str, Sequence[FileChange]]) -> list[str]:
-    """["my-project 3 modified · 1 added", "api-server 2 modified", "website –"]: per
-    project, never summed; a project without changes is listed with "–". One item
-    each, so the page can wrap between projects, never inside one (a single line
-    of 20 projects made the window wider than the screen, owner 2026-12-08)."""
-    return [f"{label} {status_totals(changes) or '–'}" for label, changes in by_project.items()]
-
-
-NO_BREAK = chr(0xA0)  # NO-BREAK SPACE, written by number: it looks like a space
-
-
-def group_totals_line(by_project: Mapping[str, Sequence[FileChange]]) -> str:
-    """The totals as one text for a wrapping label: no-break spaces inside each
-    project's item, so a line ends only between projects, after the "·". (A
-    Gtk.FlowBox of items was given less height than it needed and drew over the
-    page below it, owner 2026-12-08.)"""
-    separator = f"{NO_BREAK}{NO_BREAK}·   "
-    return separator.join(item.replace(" ", NO_BREAK) for item in group_totals(by_project))
 
 
 def staged_projects(by_project: Mapping[str, Sequence[FileChange]]) -> list[str]:
@@ -280,7 +277,8 @@ def group_remote_summary(projects: Sequence[tuple[str, RemoteInfo | None]], remo
 
 @dataclass(frozen=True)
 class ProjectSync:
-    """One project in the context band's group row (M15): "api-server ↑1 ↓0"."""
+    """One project's counts in group mode (M15; on its sidebar row since M28):
+    "api-server ↑1 ↓0"."""
     label: str
     text: str
     warning: bool = False
@@ -293,9 +291,16 @@ class ProjectSync:
         """"ahead", "behind", "both" or None: the pill's color (branch_css.SYNC)."""
         if self.warning:
             return None  # the warning's color wins
-        if self.ahead and self.behind:
-            return "both"
-        return "ahead" if self.ahead else "behind" if self.behind else None
+        return sync_kind(self.ahead, self.behind)
+
+
+def sync_kind(ahead: int | None, behind: int | None) -> str | None:
+    """A sync pill's color (owner, 2026-12-08; branch_css.sync_css_class): "ahead"
+    with commits to push, "behind" with commits to pull, "both", None in step. The
+    group's project rows and the band's pill (2026-12-15)."""
+    if ahead and behind:
+        return "both"
+    return "ahead" if ahead else "behind" if behind else None
 
 
 def group_sync(members: Sequence[tuple[str, RepoState | None]], branch: str, remote: str | None) -> list[ProjectSync]:
@@ -327,10 +332,28 @@ def group_sync(members: Sequence[tuple[str, RepoState | None]], branch: str, rem
 
 
 @dataclass(frozen=True)
+class ProjectRow:
+    """A project's row in the sidebar in group mode (M28): what the band's pill said
+    (live counts against `<remote>/<group branch>`, sync tint, ⚠) and whether the
+    project filter shows it (the row is then selected)."""
+    sync: ProjectSync
+    shown: bool
+
+
+def project_rows(members: Sequence[tuple[str, str, RepoState | None]], branch: str, remote: str | None,
+                 shown: set[str] | None) -> dict[str, ProjectRow]:
+    """path -> ProjectRow for each project (`members`: label, path, state). `shown`:
+    the labels the filter shows, None = every project."""
+    syncs = group_sync([(label, state) for label, _path, state in members], branch, remote)
+    return {path: ProjectRow(sync, shown is None or label in shown)
+            for (label, path, _state), sync in zip(members, syncs, strict=True)}
+
+
+@dataclass(frozen=True)
 class GroupSyncTotals:
     """The Push and Pull badges in group mode (owner, 2026-12-08: the badge followed
     the open project only): commits ahead and behind `<remote>/<branch>` added over
-    the projects (the pills of the band keep them per project), where, and the
+    the projects (the sidebar's rows keep them per project), where, and the
     projects whose branch is not on the remote yet (a push creates it)."""
     ahead: int = 0
     behind: int = 0
@@ -430,7 +453,7 @@ def push_blocked_step(blocked: str, urls: tuple[str, ...]) -> NextStep:
     if "https" in protocols:
         return NextStep("Push not possible", blocked, "Turn on https…", "win.https")
     if blocked.startswith("No commits yet"):
-        return NextStep("No commits yet", blocked, "Go to Commit", "win.show-commit")
+        return NextStep("No commits yet", blocked, "Go to Workspace", "win.show-commit")
     if blocked.startswith("No remote"):
         return NextStep("No remote", blocked, "Add remote…", "win.add-remote")
     return NextStep("Push not possible", blocked)
@@ -460,7 +483,7 @@ def branches_message(state: RepoState | None, has_sources: bool) -> NextStep | N
         return NextStep("No repository open", "")
     if state.head.unborn:
         return NextStep("No commits yet", "Commit first; then branches can be compared.",
-                        "Go to Commit", "win.show-commit")
+                        "Go to Workspace", "win.show-commit")
     if state.head.detached:
         return NextStep("Not on a branch",
                         "Switch to a branch in the branch bar to compare it with others.")
@@ -628,6 +651,29 @@ def merge_done(current: str, source: str, brought: int, merge_commit: bool,
         items = (["the merge commit"] if merge_commit else []) + ([f"{own} of your own"] if own > 0 else [])
         return f"{text} To push to {compare_ref}: {join_names(items)}."
     return f"{text} {plural(ahead, 'commit')} to push to {compare_ref}."
+
+
+def merged_into(target: str, source: str, brought: int, merge_commit: bool, squash: bool, on: str) -> str:
+    """The toast after a merge into a branch you are not on (M32): what it got,
+    that nothing of yours moved, and how to share it (only the branch you are on
+    is pushed)."""
+    if squash:
+        got = f"{target} now has 1 new commit with the changes of {source}"
+    elif merge_commit:
+        got = f"{target} now has {plural(brought, 'commit')} from {source} and 1 merge commit"
+    else:
+        got = f"{target} now has {plural(brought, 'commit')} from {source} (moved forward)"
+    return f"{got}. You are still on {on}, your files untouched. To push {target}, switch to it first."
+
+
+def group_merged_into(target: str, source: str, outcomes, squash: bool, on: str) -> str:
+    """The same in group mode (M32 S4): what each project's destination got
+    (`outcomes`: (label, MergeOutcome)), and that the group stayed on its branch."""
+    parts = [f"{label} 1 new commit" if squash else
+             f"{label} {plural(o.brought, 'commit')}" + (" + merge commit" if o.merge_commit else "")
+             for label, o in outcomes]
+    return (f"Merged {source} into {target}: {', '.join(parts)}. The group is still on {on}, your files "
+            f"untouched. To push {target}, switch the group to it first.")
 
 
 _FAILED = {

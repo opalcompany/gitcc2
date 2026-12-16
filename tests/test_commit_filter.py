@@ -92,6 +92,22 @@ def test_kinds_and_conflicts():
     assert [not_staged.shows(c) for c in (modified, staged, partly)] == [True, False, True]
 
 
+def test_page_starts_with_to_work_on_only():
+    """The Workspace page starts with only "To work on" ticked (owner, 2026-12-15):
+    unstaged changes, deletions and new files are what needs doing; staged files
+    are in "Will be committed" (never filtered), the rest one click away. A
+    conflict is shown anyway (it blocks the commit), and a partly staged file too
+    (it still has work in it)."""
+    from gitcc.widgets.commit_filter import BOXES, box_on
+    start = Filter()
+    assert [box.key for box in BOXES if box_on(start, box)] == ["todo-modified", "todo-deleted", "todo-untracked"]
+    assert start.shows(change("a", ".", "M")) and start.shows(change("b", ".", "D"))
+    assert start.shows(FileChange("n", "?", "?", "untracked"))
+    assert start.shows(change("p", "M", "M"))  # partly staged
+    assert start.shows(FileChange("g", "U", "U", "unmerged"))
+    assert not start.shows(change("s", "M", ".")) and not start.shows(change("r", "A", "."))
+
+
 def test_counts_and_showing_line():
     """The toggles count the files the name filter lets through, per kind; the
     line says how many are shown of how many, and nothing when all are shown."""
@@ -347,13 +363,39 @@ def test_closed_filters_summarize_the_ticked_boxes():
              FileChange("c.py", ".", "M", "ordinary"), FileChange("n.txt", "?", "?", "untracked"),
              FileChange("u.py", ".", ".", "unchanged")]
     number = box_counts(files, Filter(), read={Kind.UNCHANGED})
-    items = ticked_counts(BOXES, Filter(), number)
+    staged_too = filter_of(Filter(), BOXES, {"todo-modified", "todo-untracked", "done-modified"})
+    items = ticked_counts(BOXES, staged_too, number)
     assert [(box.key, n) for box, n in items] == [("todo-modified", 2), ("todo-untracked", 1),
                                                    ("done-modified", 1)]
     assert ticked_words(items) == ("2 Modified (M), to work on; 1 New (?), to work on; "
                                    "1 Modified (M), ready to commit")
+    # The page's start: "To work on" only (owner, 2026-12-15).
+    assert [(box.key, n) for box, n in ticked_counts(BOXES, Filter(), number)] == [
+        ("todo-modified", 2), ("todo-untracked", 1)]
     with_unchanged = filter_of(Filter(), BOXES, {"rest-unchanged"})
     assert [(box.key, n) for box, n in ticked_counts(BOXES, with_unchanged, number)] == [("rest-unchanged", 1)]
     not_read = box_counts(files, Filter(), read=set())
     assert ticked_counts(BOXES, with_unchanged, not_read) == []
     assert ticked_words([]) == "No files in the ticked boxes"
+
+
+def test_all_files_switch_shows_everything_and_gives_the_ticks_back():
+    """The Filters line's overall switch (M27, owner 2026-12-14): on, every box is
+    ticked, so with no name filter no file of the work tree is hidden (unchanged,
+    ignored and deleted earlier too); off, exactly the boxes ticked before come back,
+    not the defaults; the name filter typed meanwhile stays. Without a "before"
+    (every box ticked by hand), off goes back to the page's start."""
+    from gitcc.widgets.commit_filter import BOXES, DELETED_BOX, all_files, filter_of, shows_every_kind
+    boxes = (*BOXES, DELETED_BOX)
+    before = filter_of(Filter(text="src/"), boxes, {"todo-modified", "rest-ignored"})
+    everything = all_files(before, boxes, True, before, Filter())
+    assert shows_every_kind(everything, boxes) and not shows_every_kind(before, boxes)
+    assert everything.kinds == ALL_KINDS and everything.text == "src/"
+    for f in (change("a.py"), change("b.py", "A", "."), change("n", "?", "?", "untracked"),
+              change("i", ".", ".", "ignored"), change("u", ".", ".", "unchanged"),
+              change("d", ".", ".", "removed")):
+        assert everything.by_kind(f), f
+    typed = Filter(text="*.py", kinds=everything.kinds, changes=everything.changes)
+    back = all_files(typed, boxes, False, before, Filter())
+    assert (back.kinds, back.changes, back.text) == (before.kinds, before.changes, "*.py")
+    assert all_files(typed, boxes, False, None, Filter()) == Filter(text="*.py")

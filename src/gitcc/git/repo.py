@@ -43,10 +43,12 @@ from .file_versions import (
     FileVersion,
     FileVersions,
     HistoryEntry,
+    UseVersionPlan,
     parse_ls_tree_blob,
+    use_version_loss,
 )
 from .init_ops import check_identity, check_remote_name, check_remote_url
-from .merge import Strategy, merge_args, overwrite_refused
+from .merge import Strategy, default_merge_message, merge_args, merge_blocked, overwrite_refused
 from .models import (
     BranchComparison,
     Category,
@@ -72,6 +74,7 @@ from .runner import GitError, GitRunner, redact
 from .sync import fetch_all_args, fetch_args
 from .trust import (
     UNKNOWN,
+    action_block_message,
     hooks_folder,
     hooks_off_env,
     include_digests,
@@ -83,6 +86,7 @@ from .trust import (
     repo_programs,
     unknown_settings,
     worktree_includes,
+    worktree_programs,
     worktree_sources,
 )
 from .urls import blocked_message, blocked_protocol
@@ -319,11 +323,17 @@ class Repo(GObject.Object):
                 and self.enabled_hooks == self.programs.hooks_fingerprint)
 
     async def git(self, *args: str, category: Category = Category.QUERY, check: bool = True, **options):
-        """`options` go to GitRunner.run (e.g. literal_pathspecs)."""
+        """`options` go to GitRunner.run (e.g. literal_pathspecs). An action is
+        refused while the repository's untrusted configuration has settings gitcc
+        cannot turn off, or could not be read (trust.action_block_message)."""
         self._refuse_moved()
         hidden =("-c", "core.fsmonitor=false") if self._fsmonitor_off else ()
         # Through the environment, not `-c` (see trust.py): a key may contain '='.
         env = None
+        if category is A and not self.programs_trusted:
+            reason = action_block_message(self.programs, args[0] if args else None)
+            if reason is not None:
+                raise ValueError(reason)
         if not self.programs_trusted:
             env = neutralizing_env(self.programs)  # hooks off too
         elif not self.hooks_enabled:
@@ -437,10 +447,12 @@ class Repo(GObject.Object):
             folder = hooks_folder(entries, self.root, self.git_common_dir / "hooks")
             sources = worktree_sources(entries, self.root, self.git_common_dir, folder)
             includes = worktree_includes(entries, self.root, self.git_common_dir)
+            settings, unknown = program_settings(entries), unknown_settings(entries)
             self.programs = repo_programs(
-                program_settings(entries), list_hooks(folder), sources, unknown_settings(entries),
+                settings, list_hooks(folder), sources, unknown,
                 lfs_settings(entries), files, includes=tuple(s for s, _path in includes),
-                include_files=include_digests(path for _s, path in includes))
+                include_files=include_digests(path for _s, path in includes),
+                worktree_programs=worktree_programs((*settings, *unknown), self.root, self.git_common_dir))
         if hooks_were_on and not self.hooks_enabled:
             self.emit("notice", "The hooks or Git LFS servers of this repository changed: gitcc "
                                 "turned them off. Check them, then turn them on again with "
@@ -817,7 +829,9 @@ class Repo(GObject.Object):
             if plan.restore_paths:
                 if await self._is_unborn():
                     raise ValueError("There is no commit yet to go back to: nothing was discarded.")
-                await self.git(*restore_args(plan), category=A)
+                listed = b"\0".join(os.fsencode(p) for p in plan.restore_paths)
+                with _private_tmp("gitcc-pathspec-", listed) as tmp:
+                    await self.git(*restore_args(tmp), category=A)
             if delete_untracked and plan.untracked:
                 # In chunks: a folder can hold thousands of new files.
                 for i in range(0, len(plan.untracked), 500):
@@ -1055,9 +1069,11 @@ class Repo(GObject.Object):
         return staged_text, "".join(parts)
 
     async def switch(self, branch: str) -> None:
+        """--no-overwrite-ignore: git refuses rather than replace an ignored file (a
+        local .env) that the other branch tracks (security review 2026-12-14, H1)."""
         await self._validate_branch(branch)
         await self._recheck()
-        await self._action("switch", branch)
+        await self._action("switch", "--no-overwrite-ignore", branch)
 
     async def _ref_exists(self, ref: str) -> bool:
         result = await self.git("rev-parse", "-q", "--verify", "--end-of-options", ref, check=False)
@@ -1280,7 +1296,8 @@ class Repo(GObject.Object):
         if not await self._ref_exists(remote_ref(remote_branch)):
             raise ValueError(f"{remote_branch} does not exist (fetch first?).")
         await self._recheck()
-        await self._action("switch", "--track", "-c", name, "--end-of-options", remote_ref(remote_branch))
+        await self._action("switch", "--no-overwrite-ignore", "--track", "-c", name, "--end-of-options",
+                           remote_ref(remote_branch))
 
     async def set_upstream(self, remote_branch: str) -> None:
         await self._validate_branch(remote_branch)
@@ -1420,7 +1437,9 @@ class Repo(GObject.Object):
                             remote_refs=remote_refs)
 
         tip = commits[0].oid
-        base = await self._merge_base(target, tip) if target else None
+        # The id from the snapshot, never the short name "origin/main": a tag or a
+        # local branch of that name would win (security review 2026-12-14, (a)).
+        base = await self._merge_base(target_oid, tip) if target is not None else None
         if base is None:
             # Not on the remote yet (or unrelated histories): start from the parent
             # of the oldest outgoing commit, or from nothing for a root commit.
@@ -1469,6 +1488,15 @@ class Repo(GObject.Object):
             "--format=commit %h %s", *revs, "--", *paths,
         )
         return result.text
+
+    async def commit_people(self, revs: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
+        """Every (name, email) the commits in `revs` carry as author or committer, in
+        order, once each: a push publishes them (the push summary, owner
+        2026-12-15). Empty without commits."""
+        if not revs:
+            return ()
+        result = await self.git("log", "-z", f"--format={parsers.PEOPLE_FORMAT}", *revs, "--")
+        return parsers.parse_people(result.stdout)
 
     # -- explorer window (M24): read-only, by commit id ----------------------------------
 
@@ -1650,22 +1678,60 @@ class Repo(GObject.Object):
         self._check_oid(target)
         return ChangeSet(base, target, await self._changed_files(base, target))
 
-    async def use_version(self, source: str, path: str) -> None:
-        """"Use this version…" (Files page, M26; the explorer's Copy file moved here):
-        the version of `path` in `source` (a full commit id, a full branch ref or
-        HEAD) replaces the one in the work tree and the index (git restore --source
-        --staged --worktree); the source does not change. The window asked first,
-        saying that changes to that file are lost. A branch is resolved to its commit
-        first; checking the file out runs its filters: the programs are read again."""
+    async def use_version_plan(self, source: str, path: str) -> UseVersionPlan:
+        """What "Use this version…" would do, read now (security review 2026-12-14,
+        (c), (f)): `source` (a full commit id, a full branch ref or HEAD) resolved to
+        its commit; the file's id there, refused when the file is not there (a
+        History commit that deleted it: restoring would delete the file unasked);
+        the file on disk; what replacing it loses for good: uncommitted changes, or
+        the whole content of a file never committed (untracked, or ignored: not in
+        the status, so asked of the index and the disk)."""
         if path.endswith("/") or not path:
             raise ValueError("One file at a time.")
+        full = self.root / path
+        if not Path(os.path.normpath(full)).is_relative_to(self.root):
+            raise ValueError(f"Not a file of this repository: {path}")
         if source == "HEAD" or source.startswith(("refs/heads/", "refs/remotes/")):
             oid = await self._commit_of(source)
         else:
             oid = source
         self._check_oid(oid)
+        state = await self.refresh()
+        listed, tracked_r = await asyncio.gather(
+            self.git("ls-tree", "-z", "--full-tree", oid, "--", path),
+            self.git("ls-files", "-z", "--", path))
+        blob = parse_ls_tree_blob(listed.stdout)
+        if blob is None:
+            raise ValueError(f"{path} is not in commit {oid[:7]} (that commit deleted it, or the file "
+                             "had another name): there is no version of it to use.")
+        if full.is_symlink():
+            disk = f"link:{os.readlink(full)}"
+        elif full.is_file():
+            disk = (await self.git("hash-object", "--no-filters", "--", path)).text.strip() or None
+        else:
+            disk = None
+        tracked = path in parsers.split_nul(tracked_r.stdout)
+        changes = [c for c in state.status.changes if c.path == path]
+        loss = use_version_loss(tracked, os.path.lexists(full), any(c.is_tracked_change for c in changes),
+                                any(c.is_untracked for c in changes))
+        return UseVersionPlan(oid, path, blob, disk, loss)
+
+    async def use_version(self, plan: UseVersionPlan) -> None:
+        """"Use this version…" (Files page, M26; the explorer's Copy file moved here):
+        the version of the file in the plan's commit replaces the one in the work
+        tree and the index (git restore --source --staged --worktree); the source does
+        not change. The window asked first with the plan, saying what is lost; the
+        commit used is the one resolved then (a branch that moved meanwhile does not
+        change it). The plan is read again: if the file on disk or its state changed
+        since (saved in an editor meanwhile), nothing is replaced. Checking the file out
+        runs its filters: the programs are read again."""
+        self._check_oid(plan.source_oid)
+        now = await self.use_version_plan(plan.source_oid, plan.path)
+        if now != plan:
+            raise ValueError(f"Nothing was replaced: {plan.path} changed since you were asked. "
+                             "Look at it again, then choose the version again.")
         await self._recheck()
-        await self._action("restore", f"--source={oid}", "--staged", "--worktree", "--", path)
+        await self._action("restore", f"--source={plan.source_oid}", "--staged", "--worktree", "--", plan.path)
 
     async def commit_changes(self, oid: str) -> ChangeSet:
         """Files changed by one commit (merge commits: compared to the first parent)."""
@@ -1688,8 +1754,9 @@ class Repo(GObject.Object):
         return parsers.parse_name_status(result.stdout)
 
     async def _merge_base(self, a: str, b: str) -> str | None:
-        """Common ancestor of `a` and `b`; None if the histories are unrelated."""
-        result = await self.git("merge-base", a, b, check=False)
+        """Common ancestor of `a` and `b`; None if the histories are unrelated.
+        Pass commit ids or full ref names (or HEAD), never short names (CLAUDE.md §3)."""
+        result = await self.git("merge-base", "--end-of-options", a, b, check=False)
         if result.returncode == 1:
             return None
         if result.returncode != 0:
@@ -1709,23 +1776,26 @@ class Repo(GObject.Object):
 
     # -- merge ------------------------------------------------------------------------
 
-    async def merge_preview(self, source: str) -> MergePreview:
-        """Dry run of merging `source` into HEAD (CLAUDE.md §4.6). Read-only: merge-tree
-        only writes unreferenced objects; working tree, index and refs stay as they are.
-        It starts by itself and runs merge drivers: the programs are read again first.
+    async def merge_preview(self, source: str, target: str | None = None) -> MergePreview:
+        """Dry run of merging `source` into HEAD (CLAUDE.md §4.6), or into the local
+        branch `target` (M32: a destination that is not checked out). Read-only:
+        merge-tree only writes unreferenced objects; working tree, index and refs stay
+        as they are. It starts by itself and runs merge drivers: the programs are
+        read again first.
         """
         await self._validate_branch(source)
         ref = await self._source_ref(source)
+        head = await self._target_ref(target)
         await self._recheck()
         (commits, truncated), diff_r, ff_r, contained_r, tree_r = await asyncio.gather(
-            self._log_capped(f"HEAD..{ref}", topo=True),
+            self._log_capped(f"{head}..{ref}", topo=True),
             # Fails for unrelated histories (no merge base); merge-tree reports that.
-            self.git("diff", "--name-status", "-z", *NO_EXTERNAL, "-M", f"HEAD...{ref}", "--",
+            self.git("diff", "--name-status", "-z", *NO_EXTERNAL, "-M", f"{head}...{ref}", "--",
                      check=False),
-            self.git("merge-base", "--is-ancestor", "HEAD", ref, check=False),
-            self.git("merge-base", "--is-ancestor", ref, "HEAD", check=False),
+            self.git("merge-base", "--is-ancestor", head, ref, check=False),
+            self.git("merge-base", "--is-ancestor", ref, head, check=False),
             self.git("merge-tree", "--write-tree", "--name-only", "--messages", "-z",
-                     "HEAD", ref, check=False),
+                     head, ref, check=False),
         )
         for result in (ff_r, contained_r):
             if result.returncode not in (0, 1):
@@ -1744,15 +1814,38 @@ class Repo(GObject.Object):
             truncated=truncated,
         )
 
-    async def merge(self, source: str, strategy: Strategy) -> bool:
+    async def merge(self, source: str, strategy: Strategy, branch: str | None = None,
+                    message: str | None = None) -> bool:
         """Merge `source` into HEAD. True: done (for squash: changes staged, the user
         commits them). False: stopped with conflicts, which the user resolves.
+        `message`: the merge commit's message (MERGE_COMMIT only, M33; through a
+        private temporary file, never on the command line); None: git's default.
+
+        Right before running, the status is read again (security review 2026-12-14,
+        (d); the group merge did it already): refused, with nothing changed, when
+        the current branch is not `branch` (the one the page showed, switched in a
+        terminal meanwhile) or a merge cannot start now (merge.merge_blocked:
+        uncommitted changes made since the dry run, an operation in progress).
         """
         await self._validate_branch(source)
         ref = await self._source_ref(source)
+        state = await self.refresh()
+        if branch is not None and state.head.head != branch:
+            raise ValueError(f"Nothing was merged: the current branch is now "
+                             f"{state.head.head or 'a detached HEAD'}, not {branch}. "
+                             "Check the Branches page, then merge again.")
+        if state.operation is Operation.MERGE:
+            raise ValueError("Nothing was merged: a merge is already in progress. "
+                             "Finish or abort it first.")
+        reason = merge_blocked(state)
+        if reason is not None:
+            raise ValueError(f"Nothing was merged: {reason}")
         await self._recheck()
+        text = (message or "").strip() if strategy is Strategy.MERGE_COMMIT else ""
         try:
-            result = await self.git(*merge_args(ref, strategy), category=A, check=False)
+            with _private_tmp("gitcc-merge-", (text + "\n").encode("utf-8")) as tmp:
+                args = merge_args(ref, strategy, tmp if text else None)
+                result = await self.git(*args, category=A, check=False)
             # Conflicts leave unmerged index entries (a squash has no MERGE_HEAD).
             return result.returncode == 0 or await self._stopped_with_conflicts(result)
         finally:
@@ -1773,6 +1866,124 @@ class Repo(GObject.Object):
         count = int(count_r.text.strip() or 0)
         return MergeOutcome(count - (1 if merge_commit else 0), merge_commit)
 
+    async def _target_ref(self, target: str | None) -> str:
+        """Full ref name of a merge destination: HEAD for the current branch (None),
+        else the local branch `target`, which must exist (M32)."""
+        if target is None:
+            return "HEAD"
+        await self._validate_branch(target)
+        ref = f"refs/heads/{target}"
+        if await self._commit_of(ref, missing_ok=True) is None:
+            raise ValueError(f"There is no local branch called {target} (any more): refresh, then try again.")
+        return ref
+
+    async def _checked_out_branches(self) -> tuple[str, ...]:
+        """Full ref names of the branches checked out in any worktree of this
+        repository (this one included)."""
+        result = await self.git("worktree", "list", "--porcelain", "-z")
+        return parsers.parse_worktree_branches(result.stdout)
+
+    async def merge_into(self, source: str, target: str, strategy: Strategy, target_oid: str,
+                         source_oid: str, message: str | None = None) -> MergeOutcome:
+        """Merge `source` into the local branch `target` without switching to it (M32,
+        approved 2026-12-16): the work tree, the index and the current branch stay as
+        they are. Only what needs no file on disk:
+
+        - FF_ONLY (move forward): `target` must be an ancestor of `source`;
+        - MERGE_COMMIT (tie together): `merge-tree --write-tree` must be clean, then
+          `commit-tree` with both parents and `message` (M33), else git's own default;
+        - SQUASH (pack): the same with `target` as the only parent and `message`.
+
+        Then `git update-ref refs/heads/<target> <new> <target_oid>`: git refuses if
+        the branch moved meanwhile. Refused, with nothing changed, when `target` is
+        the current branch now, is checked out in another worktree (its files there
+        would stay behind), or either id is no longer the one shown (`target_oid`,
+        `source_oid`: full ids of the dry run); conflicts are never left half done
+        (switch to `target` to resolve them). Returns what `target` got; a squash
+        brought no commit of `source` itself (one new commit).
+        """
+        for oid in (target_oid, source_oid):
+            self._check_oid(oid)
+        if source == target:
+            raise ValueError(f"Nothing was merged: {source} cannot be merged into itself.")
+        await self._validate_branch(source)
+        ref = await self._source_ref(source)
+        target_ref = await self._target_ref(target)
+        state = await self.refresh()
+        if state.head.head == target:
+            raise ValueError(f"Nothing was merged: {target} is the current branch now. "
+                             "Check the Branches page, then merge again.")
+        if target_ref in await self._checked_out_branches():
+            raise ValueError(f"Nothing was merged: {target} is open in another worktree (git worktree list), "
+                             "whose files would stay behind. Merge it there.")
+        target_now, source_now = await asyncio.gather(self._commit_of(target_ref), self._commit_of(ref))
+        if (target_now, source_now) != (target_oid, source_oid):
+            raise ValueError(f"Nothing was merged: {target} or {source} changed since the dry run (a commit "
+                             "or a fetch, for example in a terminal). Check, then merge again.")
+        contained = await self.git("merge-base", "--is-ancestor", source_oid, target_oid, check=False)
+        if contained.returncode == 0:
+            raise ValueError(f"Nothing was merged: {target} already has every commit of {source}.")
+        if contained.returncode != 1:
+            raise GitError(contained)
+        await self._recheck()  # merge-tree runs merge drivers; commit-tree may sign
+        squash = strategy is Strategy.SQUASH
+        if strategy is Strategy.FF_ONLY:
+            forward = await self.git("merge-base", "--is-ancestor", target_oid, source_oid, check=False)
+            if forward.returncode == 1:
+                raise ValueError(f"Nothing was merged: {target} has commits of its own, so it cannot just "
+                                 "move forward.")
+            if forward.returncode != 0:
+                raise GitError(forward)
+            new, reason = source_oid, f"gitcc: move forward to {source}"
+        elif strategy in (Strategy.MERGE_COMMIT, Strategy.SQUASH):
+            if not state.identity.complete:
+                raise ValueError("Nothing was merged: set your name and email first (the new commit names them).")
+            # M33: the merge commit's message as written in the window, else git's own.
+            text = ((message or "").strip() if squash else (message or "").strip()
+                    or default_merge_message(source, target, ref.startswith("refs/remotes/")))
+            if not text:
+                raise ValueError("Nothing was merged: write a message for the new commit.")
+            tree_r = await self.git("merge-tree", "--write-tree", "--name-only", "--messages", "-z",
+                                    target_oid, source_oid, check=False)
+            if tree_r.returncode == 1:
+                conflicts = parsers.parse_merge_tree_conflicts(tree_r.stdout)
+                raise ValueError(f"Nothing was merged: conflicts expected in {', '.join(conflicts)}. Switch to "
+                                 f"{target} to merge and resolve them.")
+            if tree_r.returncode != 0:
+                raise GitError(tree_r)
+            tree = parsers.parse_merge_tree_oid(tree_r.stdout)
+            parents = ["-p", target_oid] + ([] if squash else ["-p", source_oid])
+            with _private_tmp("gitcc-commit-", (text + "\n").encode("utf-8")) as tmp:
+                new = (await self.git("commit-tree", *parents, "-F", tmp, tree, category=A)).text.strip()
+            self._check_oid(new)
+            reason = f"gitcc: {'squash' if squash else 'merge'} {source}"
+        else:
+            raise ValueError(f"Not a way to merge without switching: {strategy.value}")
+        try:
+            await self.git("update-ref", "-m", reason, "--end-of-options", target_ref, new, target_oid, category=A)
+        finally:
+            self.request_refresh()
+        if squash:
+            return MergeOutcome(0, False)
+        count = int((await self.git("rev-list", "--count", f"{target_oid}..{new}", "--")).text.strip() or 0)
+        merge_commit = strategy is Strategy.MERGE_COMMIT
+        return MergeOutcome(count - (1 if merge_commit else 0), merge_commit)
+
+    async def undo_merge_into(self, target: str, new_oid: str, old_oid: str) -> None:
+        """Put the local branch `target` back to `old_oid` after merge_into, only if
+        it is still at `new_oid` (git refuses otherwise: a commit made meanwhile is
+        never thrown away). Group mode's all or nothing (M32 S4)."""
+        for oid in (new_oid, old_oid):
+            self._check_oid(oid)
+        target_ref = await self._target_ref(target)
+        if target_ref in await self._checked_out_branches():
+            raise ValueError(f"{target} is checked out now: it was not moved back.")
+        try:
+            await self.git("update-ref", "-m", f"gitcc: undo merge into {target}", "--end-of-options",
+                           target_ref, old_oid, new_oid, category=A)
+        finally:
+            self.request_refresh()
+
     async def overwrite_plan(self, source: str) -> OverwritePlan:
         """What overwriting the current branch with its remote branch `source` would
         throw away, read now (refreshed state). Refused for anything but the current
@@ -1790,21 +2001,23 @@ class Repo(GObject.Object):
 
     async def _overwrite_losses(self, state: RepoState, source_oid: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
         """What `reset --hard <source_oid>` would destroy now: uncommitted changes to
-        tracked files, and untracked files that the source has too (replaced)."""
+        tracked files, and the files on disk that Git does not track, untracked or
+        ignored, where the source has a file: reset replaces them. Ignored files are
+        not in the status, so the source's paths are compared with the index and the
+        disk (security review 2026-12-14, H1: a local ignored .env against a
+        committed one was replaced without being listed)."""
         dirty = tuple(c.path for c in state.status.changes if c.is_tracked_change)
-        untracked = [c.path for c in state.status.changes if c.is_untracked]
-        replaced: list[str] = []
-        for i in range(0, len(untracked), 500):
-            result = await self.git("ls-tree", "-r", "-z", "--name-only", source_oid, "--", *untracked[i:i + 500])
-            replaced += parsers.split_nul(result.stdout)
-        return dirty, tuple(replaced)
+        tracked = set(parsers.split_nul((await self.git("ls-files", "-z")).stdout))
+        source = parsers.split_nul((await self.git("ls-tree", "-r", "-z", "--name-only", source_oid)).stdout)
+        replaced = tuple(p for p in source if p not in tracked and os.path.lexists(self.root / p))
+        return dirty, replaced
 
     async def overwrite(self, plan: OverwritePlan) -> None:
         """Make the current branch exactly its remote branch: `git reset --hard <id>`,
         the id shown in the confirmation. Refused, with nothing changed, if the branch,
         the current commit or the remote branch moved since the plan was made (a
-        commit, a fetch in a terminal). Untracked files stay, except those listed as
-        replaced; ignored files stay (never `git clean`)."""
+        commit, a fetch in a terminal). Untracked and ignored files stay (never `git
+        clean`), except those listed as replaced."""
         for oid in (plan.source_oid, plan.head_oid):
             self._check_oid(oid)
         state = await self.refresh()
@@ -1891,20 +2104,23 @@ class Repo(GObject.Object):
 
     # -- branches page: compare and cherry-pick (CLAUDE.md §4.6) ----------------------
 
-    async def recent_history(self, count: int) -> tuple[tuple[CompareCommit, ...], bool]:
-        """The newest `count` commits of the current branch, each with its number of
-        files, and whether there are more: the group Branches view shows them for a
-        project without the source branch, as context (owner, 2026-12-08: the right
-        list always holds every project). Read only; no commits yet: none."""
-        if await self._is_unborn():
+    async def recent_history(self, count: int, branch: str | None = None) -> tuple[tuple[CompareCommit, ...], bool]:
+        """The newest `count` commits of the current branch (or of the local branch
+        `branch`, the merge destination, M32), each with its number of files, and
+        whether there are more: the group Branches view shows them for a project
+        without the source branch, as context (owner, 2026-12-08: the right list
+        always holds every project). Read only; no commits yet: none."""
+        if branch is None and await self._is_unborn():
             return (), False
+        ref = await self._target_ref(branch)
         result = await self.git(
             "log", "--topo-order", "-z", "--numstat", "--diff-merges=first-parent", *NO_EXTERNAL,
-            f"--format={parsers.COMMIT_FILES_FORMAT}", f"--max-count={max(count, 1) + 1}", "HEAD", "--")
+            f"--format={parsers.COMMIT_FILES_FORMAT}", f"--max-count={max(count, 1) + 1}", ref, "--")
         commits = parsers.parse_commits_with_files(result.stdout)
         return tuple(commits[:count]), len(commits) > count
 
-    async def compare(self, source: str, common: int = COMMON_HISTORY) -> BranchComparison:
+    async def compare(self, source: str, common: int = COMMON_HISTORY,
+                      target: str | None = None) -> BranchComparison:
         """The commits only on `source` and only on the current branch since they
         diverged, each with its number of files; the common ancestor, what `source`
         changed since then, and the newest `common` commits both share, at least down
@@ -1916,24 +2132,29 @@ class Repo(GObject.Object):
         for separately (--left-only / --right-only), with the same marking. File
         counts come from --numstat (entries counted, never git's translated text);
         merge commits count against their first parent.
+
+        `target`: a local branch to compare with instead of the current one (M32:
+        the merge destination need not be checked out); None: the current branch.
         """
         await self._validate_branch(source)
         ref = await self._source_ref(source)
+        head = await self._target_ref(target)
         stats = ["-z", "--numstat", "--diff-merges=first-parent", *NO_EXTERNAL,
                  f"--format={parsers.COMMIT_FILES_FORMAT}"]
         log = ["log", "--left-right", "--cherry-mark", "--topo-order", *stats, f"--max-count={MAX_OUTGOING + 1}"]
-        symmetric = f"{ref}...HEAD"
-        left_r, right_r, tip_r = await asyncio.gather(
+        symmetric = f"{ref}...{head}"
+        left_r, right_r, tip_r, target_r = await asyncio.gather(
             self.git(*log, "--left-only", symmetric, "--"),
             self.git(*log, "--right-only", symmetric, "--"),
             self.git("rev-parse", "--verify", f"{ref}^{{commit}}"),
+            self.git("rev-parse", "--verify", f"{head}^{{commit}}"),
         )
         source_commits = parsers.parse_commits_with_files(left_r.stdout)
         current_commits = parsers.parse_commits_with_files(right_r.stdout)
-        tip = tip_r.text.strip()
+        tip, target_tip = tip_r.text.strip(), target_r.text.strip()
 
         base_entry, changes, shared = None, None, ()
-        base = await self._merge_base("HEAD", tip)
+        base = await self._merge_base(head, tip)
         if base is not None:
             count = max(common, 0)
             own = [c.when for c in (*source_commits[:MAX_OUTGOING], *current_commits[:MAX_OUTGOING])]
@@ -1951,6 +2172,10 @@ class Repo(GObject.Object):
             common = count
             changes = ChangeSet(base, tip, await self._changed_files(base, tip))
         pairs = await self._pair_equivalents(source_commits[:MAX_OUTGOING], current_commits[:MAX_OUTGOING])
+        brought_in, earlier = frozenset(), frozenset()
+        if base is not None and source_commits and len(source_commits) <= MAX_OUTGOING:
+            merge, earlier = await self._brought_in(base, tip, source_commits)
+            brought_in = frozenset({merge}) if merge else frozenset()
         return BranchComparison(
             source=source,
             tip=tip,
@@ -1962,7 +2187,38 @@ class Repo(GObject.Object):
             common=tuple(replace(c, equivalent=False) for c in shared[:common]),
             common_more=len(shared) > common,
             pairs=pairs,
+            target_tip=target_tip,
+            brought_in=brought_in,
+            earlier=earlier,
         )
+
+    async def _brought_in(self, base: str, tip: str,
+                          commits: tuple[CompareCommit, ...]) -> tuple[str | None, frozenset[str]]:
+        """M34 (owner, 2026-12-16): was the other branch merged into `tip` after they
+        parted? Then their common ancestor `base` is not on tip's first-parent line
+        (it came in through that merge), and tip's own commits from before the merge
+        are not part of what a pack brings now (develop_local 1–4, squashed into
+        develop as A, then develop merged into develop_local: the next pack is 5–8).
+        Returns (that merge, the ids of those earlier commits); (None, ∅) otherwise
+        or when the lists would be longer than the window shows."""
+        cap = f"--max-count={MAX_OUTGOING + 1}"
+        chain_r, path_r = await asyncio.gather(
+            self.git("rev-list", "--first-parent", "--parents", cap, tip, "--not", base, "--"),
+            self.git("rev-list", "--ancestry-path", cap, tip, "--not", base, "--"),
+        )
+        chain = [line.split() for line in chain_r.text.splitlines() if line.strip()]
+        path = [line.strip() for line in path_r.text.splitlines() if line.strip()]
+        if not chain or len(chain) > MAX_OUTGOING or len(path) > MAX_OUTGOING:
+            return None, frozenset()
+        oldest = chain[-1]
+        if len(oldest) < 2 or oldest[1] == base:  # base on the first-parent line: never merged in
+            return None, frozenset()
+        since = set(path)
+        merge = next((fields[0] for fields in reversed(chain) if fields[0] in since), None)
+        earlier = frozenset(c.oid for c in commits if c.oid not in since)
+        if merge is None or not earlier:
+            return None, frozenset()
+        return merge, earlier
 
     async def _pair_equivalents(self, left: tuple[CompareCommit, ...],
                                 right: tuple[CompareCommit, ...]) -> tuple[tuple[str, str], ...]:

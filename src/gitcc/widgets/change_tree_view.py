@@ -423,7 +423,7 @@ class ChangeTreeView(Gtk.Box):
             self._list.scroll_to(first, Gtk.ListScrollFlags.NONE, None)
 
     def select_path(self, path: str) -> bool:
-        """Open the folders above `path` and select it ("Show in Files"); False when
+        """Open the folders above `path` and select it ("Show in Workspace"); False when
         the tree does not have it (yet). Children are inserted right after their
         folder, so one pass opens every level."""
         parts = path.split("/")

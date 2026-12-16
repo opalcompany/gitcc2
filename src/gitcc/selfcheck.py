@@ -84,15 +84,22 @@ def check_library_versions(gtk: tuple[int, int], adw: tuple[int, int],
 
 def git_version_output() -> str | None:
     """`git --version`, run like every other git call: argument list, no terminal,
-    stdin from /dev/null, cleaned environment. None if git cannot be started."""
+    stdin from /dev/null, cleaned environment, git by its absolute path found in
+    PATH's absolute folders only (system.find_git; security review 2026-12-14, (b)).
+    None if git cannot be started."""
     try:
         from gitcc.git.runner import clean_environment
         env = clean_environment(os.environ)
     except ImportError:  # PyGObject missing: already reported; `git --version` is harmless
-        env = dict(os.environ)
+        env = {k: v for k, v in os.environ.items() if k != "PATH"}
+        if path := system.absolute_path(os.environ.get("PATH", "")):
+            env["PATH"] = path
+    git = system.find_git(env.get("PATH", ""))
+    if git is None:
+        return None
     try:
         result = subprocess.run(
-            ["git", "--version"], capture_output=True, text=True, timeout=15,
+            [git, "--version"], capture_output=True, text=True, timeout=15,
             stdin=subprocess.DEVNULL, env={**env, "LC_ALL": "C"},
             **system.subprocess_options(),
         )

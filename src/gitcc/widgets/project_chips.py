@@ -1,7 +1,7 @@
 """Project chips of group mode (M19): "Projects: [app] [api] [web]", toggles saying
 whose commits a list shows. Used by the explorer in group mode (explorer step B);
-the Branches and Files pages follow the pills of the context band instead (owner,
-2026-12-08, group_bar.py).
+the Branches and Workspace pages follow the window's project filter instead (owner,
+2026-12-08; the sidebar's rows since M28, repo_list.py).
 
 The chips wrap onto more lines (a WrapBox): in one row, a large group asked the
 window for thousands of pixels ("AdwToastOverlay exceeds GitccMainWindow width",
@@ -36,7 +36,7 @@ class ProjectChips(Gtk.Box):
 
     def set_projects(self, labels: Sequence[str], what: str = "commits", shown: set[str] | None = None) -> None:
         """New chips, on for the projects in `shown` (None: all; the explorer starts
-        as the pills of the context band); `what` the list shows, for the tooltips."""
+        as the window's project filter); `what` the list shows, for the tooltips."""
         self._flow.remove_all()
         self._buttons = {}
         self._caption.set_visible(bool(labels))

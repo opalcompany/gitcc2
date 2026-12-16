@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shlex
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -133,7 +134,21 @@ _HARMLESS: dict[str, frozenset[str]] = {section: frozenset(names) for section, n
     "checkout": ("*",), "worktree": ("*",), "sparse": ("*",), "push": ("*",), "alias": ("*",),
     "color": ("*",), "advice": ("*",), "gui": ("*",), "i18n": ("*",), "log": ("*",),
     "format": ("*",), "pretty": ("*",), "column": ("*",), "versionsort": ("*",), "tag": ("*",),
-    "gc": ("*",), "pack": ("*",), "index": ("*",), "feature": ("*",), "maintenance": ("*",),
+    "index": ("*",), "feature": ("*",),
+    # gc, pack, maintenance name by name: gc.recentObjectsHook is a shell command (run
+    # by gc and pack-objects), so "*" would let it through unreported (security
+    # review 2026-12-14, C1). Automatic gc and maintenance are off on every call
+    # (runner.FIXED_CONFIG) anyway; a hook or a key added later is "unknown".
+    "gc": ("aggressivedepth", "aggressivewindow", "auto", "autopacklimit", "autodetach",
+           "bigpackthreshold", "writecommitgraph", "logexpiry", "packrefs", "cruftpacks",
+           "maxcruftsize", "pruneexpire", "worktreepruneexpire", "reflogexpire",
+           "reflogexpireunreachable", "rerereresolved", "rerereunresolved"),
+    "pack": ("window", "depth", "windowmemory", "compression", "allowpackreuse", "island",
+             "islandcore", "deltacachesize", "deltacachelimit", "threads", "indexversion",
+             "packsizelimit", "usebitmaps", "usebitmapboundarytraversal", "usesparse",
+             "preferbitmaptips", "writebitmaps", "writebitmaphashcache", "writebitmaplookuptable",
+             "readreverseindex", "writereverseindex", "usepathwalk"),
+    "maintenance": ("auto", "autodetach", "strategy", "enabled", "schedule"),
     "commitgraph": ("*",), "fsck": ("*",), "rerere": ("*",), "notes": ("*",), "stash": ("*",),
     "rebase": ("*",), "am": ("*",), "apply": ("*",), "blame": ("*",), "mailmap": ("*",),
     "safe": ("*",), "trace2": ("*",),  # trace2: read from global/system only anyway
@@ -219,6 +234,11 @@ class RepoPrograms:
     # of `fingerprint`, so any change of the file asks again.
     includes: tuple[ProgramSetting, ...] = ()
     include_files: tuple[tuple[str, str], ...] = ()
+    # Keys whose value names a file of the work tree (`filter.x.clean = ./tools/x.sh`,
+    # a CA file in the repository): trusting the setting does not cover that file,
+    # which a pull or switch can change without gitcc asking again. Marked in the
+    # dialog only, not part of `fingerprint` (worktree_programs).
+    worktree_programs: tuple[str, ...] = ()
 
     @property
     def empty(self) -> bool:
@@ -233,9 +253,14 @@ class RepoPrograms:
                 + tuple(s.key for s in self.unknown) + tuple(s.key for s in self.includes))
 
     def describe(self) -> list[str]:
-        """One line per setting, for the review dialog."""
-        lines = [_line(s) for s in self.settings]
-        lines += [_line(s) + " (unknown to gitcc: it cannot turn it off)" for s in self.unknown]
+        """One line per setting, for the review dialog. A setting that runs or reads a
+        file of the work tree says so (worktree_programs)."""
+        def mark(s: ProgramSetting) -> str:
+            return (" (runs a file of the work tree: a pull or switch can change it unasked)"
+                    if s.key in self.worktree_programs else "")
+
+        lines = [_line(s) + mark(s) for s in self.settings]
+        lines += [_line(s) + " (unknown to gitcc: it cannot turn it off)" + mark(s) for s in self.unknown]
         lines += [_line(s) + " (a file of the work tree: a pull or switch can change it)"
                   for s in self.includes]
         return lines
@@ -405,6 +430,43 @@ def _in_work_tree(path: Path, root: Path, git_dir: Path) -> bool:
     return _inside(path, root) and not (_inside(git_dir, root) and _inside(path, git_dir))
 
 
+def worktree_programs(settings: Iterable[ProgramSetting], root: Path, git_dir: Path) -> tuple[str, ...]:
+    """The keys of `settings` whose value names a file inside the work tree `root`
+    (not inside the git directory): what git runs or reads then belongs to the
+    branch checked out, and trusting the setting does not cover a later version of
+    the file. Best effort over the value's words (shell quoting, `--opt=path`):
+    the program itself (first word) counts when it is a path; another word counts
+    when it is an absolute path inside the work tree, or a relative one that exists
+    there (git runs these commands from the work tree's top). A marker only: never
+    a reason to trust or refuse anything."""
+    found = []
+    for setting in settings:
+        if not setting.value:
+            continue
+        try:
+            words = shlex.split(setting.value)
+        except ValueError:
+            words = setting.value.split()
+        for i, word in enumerate(words):
+            word = word.split("=", 1)[1] if word.startswith("-") and "=" in word else word
+            if not word or word.startswith("-") or "://" in word:
+                continue
+            word = os.path.expanduser(word)
+            try:
+                if os.path.isabs(word):
+                    path = Path(os.path.normpath(word))
+                elif (i == 0 and "/" in word) or (root / word).exists():
+                    path = Path(os.path.normpath(root / word))
+                else:
+                    continue
+            except (OSError, ValueError):  # a name too long, a NUL: not a file
+                continue
+            if _in_work_tree(path, root, git_dir) and path != root:
+                found.append(setting.key)
+                break
+    return tuple(dict.fromkeys(found))
+
+
 def worktree_includes(entries: Iterable[tuple[str, str, str | None]], root: Path,
                       git_dir: Path) -> tuple[tuple[ProgramSetting, Path], ...]:
     """The include.path / includeIf.<condition>.path settings of the repository's
@@ -495,7 +557,8 @@ def repo_programs(settings: tuple[ProgramSetting, ...], hooks: dict[str, str],
                   lfs: tuple[ProgramSetting, ...] = (),
                   files: tuple[tuple[str, str], ...] = (),
                   includes: tuple[ProgramSetting, ...] = (),
-                  include_files: tuple[tuple[str, str], ...] = ()) -> RepoPrograms:
+                  include_files: tuple[tuple[str, str], ...] = (),
+                  worktree_programs: tuple[str, ...] = ()) -> RepoPrograms:
     if not settings and not unknown and not includes:
         fingerprint = ""
     elif not includes:
@@ -507,7 +570,8 @@ def repo_programs(settings: tuple[ProgramSetting, ...], hooks: dict[str, str],
     hooks_fingerprint = _digest(sorted(hooks.items()), _pairs(lfs), files)
     return RepoPrograms(settings, tuple(sorted(hooks)), fingerprint, worktree_sources=sources,
                         unknown=unknown, lfs=lfs, files=files, hooks_fingerprint=hooks_fingerprint,
-                        includes=includes, include_files=include_files)
+                        includes=includes, include_files=include_files,
+                        worktree_programs=worktree_programs)
 
 
 # Git LFS is the one program git starts that talks to the network by itself, with its
@@ -587,3 +651,32 @@ def network_block_message(programs: RepoPrograms) -> str | None:
             "them, what is sent could be read on the way or go somewhere else. "
             "Review them with \"Review…\" in the banner, or remove them in a terminal, then "
             "try again. Nothing was sent or received.")
+
+
+# Actions that run no program whatever the configuration says: writing the
+# repository's own configuration (identity), which is how the user fixes it.
+_ACTIONS_WITHOUT_PROGRAMS = frozenset({"config"})
+
+
+def action_block_message(programs: RepoPrograms, subcommand: str | None) -> str | None:
+    """Why a local action (commit, staging, switch, merge, discard, branch, …) is
+    refused in an untrusted repository, or None (security review 2026-12-14, (e)).
+    Settings gitcc does not know cannot be turned off (a newer Git's hooks from the
+    configuration, `hook.<name>.command`, would run despite core.hooksPath), and an
+    unreadable configuration tells nothing: fail closed, as for the network. Known
+    programs are turned off by neutral values and do not block. Writing the
+    configuration (`subcommand` "config") stays possible. The refresh's queries
+    still run: without them nothing could be shown (residual risk, CLAUDE.md §3)."""
+    if subcommand in _ACTIONS_WITHOUT_PROGRAMS:
+        return None
+    if not programs.known:
+        return ("gitcc could not read this repository's configuration, so it cannot tell "
+                "which programs this action would run. Nothing was changed. Check the "
+                "configuration in a terminal (git config --list --show-scope), then try again.")
+    if not programs.unknown:
+        return None
+    keys = ", ".join(s.key for s in programs.unknown)
+    return (f"This repository's own configuration sets {keys}: settings gitcc does not know, "
+            "so it cannot turn them off, and they may run programs during this action. "
+            "Review them with \"Review…\" in the banner (trust them if you know where they "
+            "come from), or remove them in a terminal, then try again. Nothing was changed.")

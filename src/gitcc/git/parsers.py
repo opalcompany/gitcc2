@@ -315,6 +315,24 @@ def parse_log(data: bytes) -> tuple[LogEntry, ...]:
     return tuple(result)
 
 
+# Author and committer of each commit a push sends (the push summary, 2026-12-15).
+PEOPLE_FORMAT = "%an%x1f%ae%x1f%cn%x1f%ce"
+
+
+def parse_people(data: bytes) -> tuple[tuple[str, str], ...]:
+    """git log -z --format=PEOPLE_FORMAT <range>: every (name, email), authors and
+    committers, in order of appearance, once each."""
+    seen: dict[tuple[str, str], None] = {}
+    for record in decode(data).split("\0"):
+        record = record.strip("\n")
+        if not record:
+            continue
+        author, author_email, committer, committer_email = record.split(FIELD_SEP)
+        seen.setdefault((author, author_email), None)
+        seen.setdefault((committer, committer_email), None)
+    return tuple(seen)
+
+
 # %m is "<" / ">" for the side, or "=" when the same change exists on the other
 # side (--cherry-mark); "=" does not tell the side, so the Branches page asks for
 # each side separately (--left-only / --right-only). %P: parents (merge commits).
@@ -491,6 +509,19 @@ def parse_merge_tree_conflicts(data: bytes) -> tuple[str, ...]:
 def parse_merge_tree_oid(data: bytes) -> str:
     """The resulting tree id: the first field of merge-tree's -z output."""
     return decode(data).split("\0", 1)[0].strip()
+
+
+# ---------------------------------------------------------------------------
+# git worktree list --porcelain -z
+# ---------------------------------------------------------------------------
+
+
+def parse_worktree_branches(data: bytes) -> tuple[str, ...]:
+    """The branches checked out in any worktree, as full ref names. Each line is
+    NUL-terminated ("worktree <path>", "HEAD <id>", "branch refs/heads/x",
+    "detached", …), records end with an empty field; a path line always starts
+    with "worktree ", so a path can never be read as a branch line."""
+    return tuple(token[len("branch "):] for token in decode(data).split("\0") if token.startswith("branch "))
 
 
 # ---------------------------------------------------------------------------

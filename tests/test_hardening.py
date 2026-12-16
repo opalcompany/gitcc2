@@ -62,6 +62,24 @@ def test_fixed_settings_on_every_call(setup):
     run(scenario())
 
 
+def test_no_automatic_maintenance(setup):
+    """Commit, merge and fetch start `git gc --auto` / `git maintenance run --auto`,
+    which run the shell command a repository's gc.recentObjectsHook names, outside
+    every check (security review 2026-12-14, C1). gitcc turns both off on every
+    call, and that wins over the repository's own configuration."""
+    for option in ("gc.auto=0", "maintenance.auto=false"):
+        assert option in FIXED_CONFIG
+    git(setup.alice, "config", "gc.auto", "1")
+    git(setup.alice, "config", "maintenance.auto", "true")
+
+    async def scenario():
+        repo = await open_repo(setup.alice)
+        assert (await repo.git("config", "--type=int", "--get", "gc.auto")).text.strip() == "0"
+        assert (await repo.git("config", "--type=bool", "--get", "maintenance.auto")).text.strip() == "false"
+
+    run(scenario())
+
+
 def test_root_commit_files_are_sent_paths_whatever_log_showroot(setup, tmp_path):
     """A .env added in the first commit of a repository and never touched again is
     sent by a push to a new remote. With log.showRoot=false (in the repository's or

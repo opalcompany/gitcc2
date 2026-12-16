@@ -22,42 +22,35 @@ class Strategy(enum.Enum):
     SQUASH = "squash"
 
 
-# The Merge ▾ menu (single repository and group): mode, title, what it does.
-STRATEGIES = (
-    (Strategy.FAST_FORWARD, "Fast-forward when possible",
-     "The simplest: just move your branch forward when it has nothing of its own; "
-     "a merge commit only when both branches have new commits."),
-    (Strategy.MERGE_COMMIT, "Merge commit",
-     "Always record a merge commit, so the history shows where the branch was merged."),
-    (Strategy.FF_ONLY, "Fast-forward only",
-     "Only move your branch forward; refuse if both branches have new commits."),
-    (Strategy.SQUASH, "Squash",
-     "Stage all incoming changes as one change; you write the commit on the Commit page."),
-)
+# The modes are chosen in the "Merge…" window (M31: plain words and what each does,
+# widgets/merge_choice.py), one repository and group mode alike.
 
 
-def merge_args(source: str, strategy: Strategy) -> list[str]:
+def default_merge_message(source: str, target: str, remote: bool) -> str:
+    """The message `git merge` would write (M32: a merge commit made without
+    switching, with `commit-tree`, reads as one made by git itself)."""
+    kind = "remote-tracking branch" if remote else "branch"
+    return f"Merge {kind} '{source}' into {target}"
+
+
+def merge_args(source: str, strategy: Strategy, message_file: str | None = None) -> list[str]:
     """Arguments of `git merge`. --no-edit: the default message ("Merge branch
-    'x'") is used; git would not open an editor anyway (no terminal).
+    'x'") is used, or for a merge commit the message in `message_file` (`-F`, M33:
+    the message written in the "Merge…" window); git would not open an editor
+    anyway (no terminal).
     --end-of-options: `source` is always read as a ref, never as an option.
     --ff is spelled out: merge.ff in the user's configuration must not turn the
-    default into something else than the page says."""
+    default into something else than the page says. --no-overwrite-ignore: git
+    refuses instead of replacing an ignored file (a local .env) that the incoming
+    commits track (security review 2026-12-14, H1)."""
     if strategy is Strategy.FF_ONLY:
-        return ["merge", "--ff-only", "--end-of-options", source]
+        return ["merge", "--ff-only", "--no-overwrite-ignore", "--end-of-options", source]
     if strategy is Strategy.SQUASH:
-        return ["merge", "--squash", "--end-of-options", source]
+        return ["merge", "--squash", "--no-overwrite-ignore", "--end-of-options", source]
     if strategy is Strategy.FAST_FORWARD:
-        return ["merge", "--ff", "--no-edit", "--end-of-options", source]
-    return ["merge", "--no-ff", "--no-edit", "--end-of-options", source]
-
-
-def ff_hint(preview: MergePreview | None, strategy: Strategy) -> str | None:
-    """"Merge commit" chosen although a fast-forward would do: say what it costs."""
-    if (strategy is Strategy.MERGE_COMMIT and preview is not None and preview.fast_forward
-            and not preview.up_to_date):
-        return ("A fast-forward is possible: “Merge commit” adds one more commit, which you "
-                "will then have to push. “Fast-forward when possible” just moves the branch.")
-    return None
+        return ["merge", "--ff", "--no-edit", "--no-overwrite-ignore", "--end-of-options", source]
+    message = ["-F", message_file] if message_file is not None else []
+    return ["merge", "--no-ff", "--no-edit", *message, "--no-overwrite-ignore", "--end-of-options", source]
 
 
 def overwrite_refused(state: RepoState | None, source: str | None, remote_names) -> str | None:

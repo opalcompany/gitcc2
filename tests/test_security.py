@@ -76,6 +76,41 @@ def add_evil_remote(repo: Path, url: Path) -> None:
 # -- environment cleanup ------------------------------------------------------------
 
 
+def test_path_keeps_only_absolute_folders():
+    """An empty or relative PATH entry (`PATH=$PATH:`, "bin", an unexpanded "~/bin")
+    means a folder relative to where git runs, the repository's root: dropped from
+    the environment git gets (security review 2026-12-14, (b)). Nothing left: no
+    PATH at all (git's own default), never an empty one (= the current folder)."""
+    from gitcc import system
+    assert system.absolute_path("/usr/bin::bin:~/bin:.:/opt/git/bin:") == "/usr/bin:/opt/git/bin"
+    assert clean_environment({"PATH": ":/usr/bin:."}) == {"PATH": "/usr/bin"}
+    assert clean_environment({"PATH": "::.:bin", "HOME": "/h"}) == {"HOME": "/h"}
+    assert system.find_git("") is None and system.find_git(".:bin") is None
+
+
+def test_git_file_in_the_repository_never_runs(setup, monkeypatch):
+    """A file called `git` at a cloned repository's root, with an empty entry first
+    in PATH: gitcc starts git by its absolute path, found in PATH's absolute
+    folders only, so the planted file never runs (security review 2026-12-14, (b));
+    with no absolute folder holding git, every command fails as "not found" (exit
+    127) instead of looking in the current folder."""
+    marker = setup.alice.parent / "planted-git-ran"
+    planted = setup.alice / "git"
+    planted.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 0\n")
+    planted.chmod(planted.stat().st_mode | stat.S_IXUSR)
+    import os
+    monkeypatch.setenv("PATH", ":" + os.environ.get("PATH", ""))
+    runner = GitRunner()
+    assert runner._git is not None and Path(runner._git).is_absolute()
+    assert Path(runner._git) != planted
+    run(runner.run(["status", "--porcelain"], cwd=setup.alice))
+    monkeypatch.setenv("PATH", ":.:bin")
+    lost = GitRunner()
+    result = run(lost.run(["status", "--porcelain"], cwd=setup.alice, check=False))
+    assert lost._git is None and result.returncode == 127
+    assert not marker.exists()
+
+
 def test_clean_environment_removes_redirections():
     """Variables that make git work on another repository, inject configuration or
     run an external diff are dropped; test isolation (GIT_CONFIG_GLOBAL /

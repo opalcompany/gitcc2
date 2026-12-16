@@ -18,7 +18,7 @@ from gitcc.git.branches import (
     not_pickable,
     pick_order,
 )
-from gitcc.git.merge import Badge
+from gitcc.git.merge import Badge, Strategy
 from gitcc.git.models import (
     BranchHeader,
     CherryPickPreview,
@@ -31,7 +31,7 @@ from gitcc.git.models import (
     StatusResult,
 )
 from gitcc.git.repo import Repo
-from gitcc.git.runner import GitRunner
+from gitcc.git.runner import GitError, GitRunner
 
 A1, B1, C1, D1 = ("a" * 40, "b" * 40, "c" * 40, "d" * 40)
 
@@ -343,6 +343,36 @@ def test_overwrite_with_the_remote_branch(setup):
     assert git(setup.alice, "rev-parse", "main") == git(setup.alice, "rev-parse", "origin/main")
     assert (setup.alice / "README.md").read_text() == "hello\n"
     assert (setup.alice / "keep.txt").read_text() == "keep\n"
+
+
+def test_ignored_files_are_never_replaced_unseen(setup):
+    """An ignored file is not in the status, but `reset --hard`, `switch` and `merge`
+    replace it when the other side tracks a file of that name: a local .env, never
+    committed, lost for good (security review 2026-12-14, H1). Overwrite lists it as
+    replaced before asking; switch and merge refuse (--no-overwrite-ignore), with
+    plain words, and the file keeps its content."""
+    commit_file(setup.bob, ".env", "THEIRS=1\n", "Bob commits a .env")
+    git(setup.bob, "push", "-q", "origin", "main")
+    git(setup.alice, "fetch", "-q", "origin")
+    git(setup.alice, "switch", "-q", "-c", "with-env", "origin/main")
+    git(setup.alice, "switch", "-q", "main")
+    (setup.alice / ".git/info/exclude").write_text(".env\n")
+    (setup.alice / ".env").write_text("MINE=secret\n")
+
+    async def scenario():
+        repo = await open_repo(setup.alice)
+        assert not any(c.path == ".env" for c in repo.state.status.changes)  # ignored: not in the status
+        plan = await repo.overwrite_plan("origin/main")
+        assert ".env" in plan.replaced
+        with pytest.raises(GitError) as switched:
+            await repo.switch("with-env")
+        assert "cannot be recovered" in (switched.value.explanation or "")
+        with pytest.raises(GitError):
+            await repo.merge("origin/main", Strategy.FF_ONLY)
+
+    run(scenario())
+    assert (setup.alice / ".env").read_text() == "MINE=secret\n"
+    assert git(setup.alice, "branch", "--show-current").strip() == "main"
     assert not (setup.alice / "mine.txt").exists()
 
 

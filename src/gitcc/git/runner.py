@@ -104,7 +104,11 @@ NO_SUBMODULE_RECURSION = ("-c", "submodule.recurse=false")
 #   messages in UTF-8; no color codes;
 # - checkout protections: no path of a tree may write into .git through names that a
 #   case-insensitive, HFS+ or NTFS/SMB file system (a NAS share) maps onto it;
-# - no https redirect to another host: the URL shown is the URL used.
+# - no https redirect to another host: the URL shown is the URL used;
+# - no automatic maintenance: commit, merge and fetch would start `git maintenance
+#   run --auto` / `git gc --auto`, which run what the repository's gc settings name
+#   (gc.recentObjectsHook, a shell command), outside gitcc's checks and process
+#   group (security review 2026-12-14, C1). gitcc never needs it.
 FIXED_CONFIG = (
     "-c", "log.showRoot=true",
     "-c", "log.showSignature=false",
@@ -115,17 +119,28 @@ FIXED_CONFIG = (
     "-c", "core.protectHFS=true",
     "-c", "core.protectNTFS=true",
     "-c", "http.followRedirects=false",
+    "-c", "gc.auto=0",
+    "-c", "maintenance.auto=false",
 )
 
 
 def clean_environment(environ: Mapping[str, str]) -> dict[str, str]:
     """Only the variables of `environ` that git and ssh need (_KEEP_ENV): nothing
     that would make git work on another repository, add configuration, trace what
-    it sends, or start other programs."""
-    return {
+    it sends, or start other programs. PATH keeps only its absolute folders
+    (system.absolute_path: git starts ssh and its helpers through it, with the
+    repository's root as current folder); dropped when none is left, so git and
+    ssh use their built-in default (absolute folders too), never an empty PATH,
+    which means the current folder."""
+    env = {
         key: value for key, value in environ.items()
         if key in _KEEP_ENV or _KEEP_ENV_PATTERN.fullmatch(key)
     }
+    if "PATH" in env:
+        env["PATH"] = system.absolute_path(env["PATH"])
+        if not env["PATH"]:
+            del env["PATH"]
+    return env
 
 
 def display_command(argv: list[str]) -> str:
@@ -224,6 +239,14 @@ _EXPLANATIONS: tuple[tuple[tuple[str, ...], str], ...] = (
         "The remote branch has commits that your branch does not have. "
         "Pull first, then push again.",
     ),
+    (
+        # Also an ignored file: switch and merge run with --no-overwrite-ignore
+        # (security review 2026-12-14, H1).
+        ("untracked working tree files would be overwritten",),
+        "Files on disk that Git does not track (new or ignored files, a local .env for "
+        "example) would be replaced by the other version, and they cannot be recovered. "
+        "Nothing was changed. Move or rename the files Git lists below, then try again.",
+    ),
 )
 
 
@@ -254,6 +277,10 @@ class GitRunner(GObject.Object):
         base["GIT_NO_LAZY_FETCH"] = "1"
         self._env_action = base
         self._env_query = {**base, "GIT_OPTIONAL_LOCKS": "0"}
+        # git by its absolute path, found in PATH's absolute folders only (security
+        # review 2026-12-14, (b)): never a `git` file of the folder git runs in.
+        # None: every command fails as "git not found" (exit 127).
+        self._git = system.find_git(base.get("PATH", ""))
 
     async def run(
         self,
@@ -284,7 +311,7 @@ class GitRunner(GObject.Object):
         Raises GitError when `check` is true and git exits with non-zero.
         """
         # Read at every call, so "Reload configuration" applies to the protocols too.
-        argv = [GIT, "-c", "core.quotepath=false", *NO_SUBMODULE_RECURSION, *FIXED_CONFIG,
+        argv = [self._git or GIT, "-c", "core.quotepath=false", *NO_SUBMODULE_RECURSION, *FIXED_CONFIG,
                 *protocol_options(), *hidden_config, *args]
         shown = [GIT, *args]  # internal -c options are not interesting to the user
         record = CommandRecord(
@@ -302,6 +329,8 @@ class GitRunner(GObject.Object):
         if extra_env:
             env = {**env, **extra_env}
         try:
+            if self._git is None:  # never "git" looked up relative to cwd
+                raise FileNotFoundError("git was not found in the folders of PATH")
             proc = await asyncio.create_subprocess_exec(
                 *argv,
                 cwd=os.fspath(cwd),

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import commit_file, git
+from conftest import commit_file, git, window_source
 from gitcc.git import repo_set
 from gitcc.git.models import Operation
 from gitcc.git.repo import Repo
@@ -75,9 +75,9 @@ def test_plan_alignment_per_project():
     assert steps[2].remote_branch == "origin/feature"
     assert steps[3].start == "main" and "files stay as they are" in steps[3].describe("feature")
     assert steps[4].start == "develop"
-    assert steps[1].args("feature") == ["switch", "feature"]
-    assert steps[3].args("feature") == ["switch", "--no-track", "-c", "feature", "--end-of-options",
-                                        "refs/heads/main"]
+    assert steps[1].args("feature") == ["switch", "--no-overwrite-ignore", "feature"]
+    assert steps[3].args("feature") == ["switch", "--no-track", "--no-overwrite-ignore", "-c", "feature",
+                                        "--end-of-options", "refs/heads/main"]
     assert steps[0].args("feature") is None
     assert repo_set.problems(steps) == []
 
@@ -137,8 +137,7 @@ def test_current_branches_of_a_linked_group(tmp_path):
     assert repo_set.out_of_line(heads, "main") == (
         "Needs alignment on main: a on feature, c on a detached HEAD, gone on a detached HEAD")
     assert all("symbolic-ref" in argv for argv in seen) and len(seen) == 2
-    src = Path(repo_set.__file__).parents[1]
-    assert "runner.run(" not in (src / "window.py").read_text(encoding="utf-8")
+    assert "runner.run(" not in window_source()
 
 
 def test_align_three_projects(tmp_path):

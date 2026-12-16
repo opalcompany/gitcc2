@@ -90,7 +90,7 @@ class GroupPushPage(Adw.Bin):
         commits_box.append(Gtk.ScrolledWindow(child=self._commits, vexpand=True))
         self._tree = ChangeTreeView(checkable=False, empty_title="No files",
                                     empty_description="The outgoing commits change no files.",
-                                    menu=[("Show in the Files page", "files")])
+                                    menu=[("Show in Workspace", "files")])
         self._tree.connect("selection-changed", self._on_file_selected)
         self._tree.connect("row-action", lambda _t, _action, item: self.emit("show-in-files-requested", item.path))
         files_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -141,7 +141,7 @@ class GroupPushPage(Adw.Bin):
         self._render()
 
     def set_project_filter_on(self, on: bool) -> None:
-        """The pills of the context band filter the other pages: here only a note,
+        """The project filter (the sidebar's rows) narrows the other pages: here only a note,
         everything stays listed (the commits shown are the commits sent)."""
         self._filter_note.set_visible(on)
 

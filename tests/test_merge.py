@@ -36,13 +36,20 @@ def test_merge_args_per_strategy():
     """The command shown on the page and the one that runs come from here: each
     strategy maps to exactly the git option the spec names, and a merge commit
     never waits for an editor (--no-edit). --end-of-options right before the ref,
-    so a ref name can never be read as an option.
+    so a ref name can never be read as an option. --no-overwrite-ignore on every
+    strategy: an ignored file (a local .env) is never replaced unlisted (security
+    review 2026-12-14, H1).
     """
-    assert merge_args("main", Strategy.FF_ONLY) == ["merge", "--ff-only", "--end-of-options", "main"]
+    assert merge_args("main", Strategy.FF_ONLY) == [
+        "merge", "--ff-only", "--no-overwrite-ignore", "--end-of-options", "main"]
     assert merge_args("main", Strategy.MERGE_COMMIT) == [
-        "merge", "--no-ff", "--no-edit", "--end-of-options", "main"]
+        "merge", "--no-ff", "--no-edit", "--no-overwrite-ignore", "--end-of-options", "main"]
     assert merge_args("origin/main", Strategy.SQUASH) == [
-        "merge", "--squash", "--end-of-options", "origin/main"]
+        "merge", "--squash", "--no-overwrite-ignore", "--end-of-options", "origin/main"]
+    # M33: the merge commit's message from a file (never on the command line).
+    assert merge_args("main", Strategy.MERGE_COMMIT, "/tmp/m") == [
+        "merge", "--no-ff", "--no-edit", "-F", "/tmp/m", "--no-overwrite-ignore", "--end-of-options", "main"]
+    assert "-F" not in merge_args("main", Strategy.FF_ONLY, "/tmp/m")
 
 
 def test_merge_blocked():
@@ -87,20 +94,15 @@ def test_fast_forward_when_possible_is_the_default_and_simplest():
     """The default mode (owner, 2026-12-03: always the simplest thing) is plain
     `git merge --ff` spelled out (merge.ff in the user's config cannot change it): it
     only moves the branch when it can, and says so; with both sides moved it makes a
-    merge commit and says that too. Choosing "Merge commit" when a fast-forward would
-    do shows a hint about the extra commit to push."""
-    from gitcc.git.merge import ff_hint
+    merge commit and says that too. (The extra commit of a merge commit where a
+    fast-forward would do is said by the "Merge…" window: test_merge_choice.)"""
     assert merge_args("origin/main", Strategy.FAST_FORWARD) == [
-        "merge", "--ff", "--no-edit", "--end-of-options", "origin/main"]
+        "merge", "--ff", "--no-edit", "--no-overwrite-ignore", "--end-of-options", "origin/main"]
     v = verdict(preview(fast_forward=True), Strategy.FAST_FORWARD)
     assert v.text.startswith("Fast-forward") and v.can_run and not v.risky
     v = verdict(preview(), Strategy.FAST_FORWARD)
     assert "merge commit is made" in v.text and v.can_run
     assert "2 conflicts" in verdict(preview(conflicts=["a", "b"]), Strategy.FAST_FORWARD).text
-    assert ff_hint(preview(fast_forward=True), Strategy.MERGE_COMMIT) is not None
-    assert ff_hint(preview(fast_forward=True), Strategy.FAST_FORWARD) is None
-    assert ff_hint(preview(fast_forward=False), Strategy.MERGE_COMMIT) is None
-    assert ff_hint(preview(up_to_date=True, fast_forward=True), Strategy.MERGE_COMMIT) is None
 
 
 def test_overwrite_only_with_the_branch_own_remote_branch():

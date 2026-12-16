@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
+from conftest import method_body, window_files, window_source
 from gitcc import shortcuts
 from gitcc.git import urls
 from gitcc.git.models import BranchHeader, FileChange, Operation, StatusResult
@@ -109,7 +110,7 @@ def test_security_dialogs_list_every_item():
     import re
     src = Path(summaries.__file__).parents[1]
     cut_off = re.compile(r"… and \{|and \{[^}]*\} more|MAX_LISTED")
-    for path in [src / "window.py", src / "git/sensitive.py", *(src / "widgets").glob("*.py")]:
+    for path in dict.fromkeys([*window_files(), src / "git/sensitive.py", *(src / "widgets").glob("*.py")]):
         if path.name == "summaries.py":
             continue  # one-line dry-run summaries name 3 files; their dialogs list every one
         assert not cut_off.search(path.read_text(encoding="utf-8")), path.name
@@ -137,15 +138,13 @@ def test_data_loss_confirmations_use_the_helpers():
     """The confirmations before data can be lost (discard, merge, overwrite, delete
     branch, their group versions, staging an ignored file) go through dialogs.confirm
     / choose, so Cancel stays their default and Esc answer, and none of them makes the
-    action the default (refactoring R1d step 2b round 2, 2026-12-07)."""
-    import re
-    source = (Path(summaries.__file__).parents[1] / "window.py").read_text(encoding="utf-8")
-    for name in ("_on_discard_requested", "_on_stage_ignored_requested", "_on_merge_requested",
-                 "_confirm_overwrite", "_on_group_merge_requested", "_confirm_group_overwrite",
+    action the default (refactoring R1d step 2b round 2, 2026-12-07). Merges, one
+    repository and group, go through the "Merge…" window since M31 (2026-12-16,
+    test_merge_choice): Cancel is its default whenever anything is warned about."""
+    for name in ("_on_discard_requested", "_on_stage_ignored_requested",
+                 "_confirm_overwrite", "_confirm_group_overwrite",
                  "_confirm_delete_branch", "_confirm_group_delete"):
-        start = re.search(rf"\n    (async )?def {name}\(", source).start()
-        end = re.search(r"\n    (async )?def ", source[start + 1:]).start() + start + 1
-        body = source[start:end]
+        body = method_body(name)
         assert "Adw.AlertDialog(" not in body, name
         assert "dialogs.confirm(" in body or "dialogs.choose(" in body, name
         assert "default_action" not in body and "default=" not in body, name
@@ -155,12 +154,8 @@ def test_delete_branch_dialogs_are_wide():
     """The Delete branch… confirmations (one repository and group) list commits,
     push URLs and commands: in the narrow default dialog the owner could read too
     little to decide (2026-12-09), so they ask dialogs.choose for the wide layout."""
-    import re
-    source = (Path(summaries.__file__).parents[1] / "window.py").read_text(encoding="utf-8")
     for name in ("_confirm_delete_branch", "_confirm_group_delete"):
-        start = re.search(rf"\n    (async )?def {name}\(", source).start()
-        end = re.search(r"\n    (async )?def ", source[start + 1:]).start() + start + 1
-        assert "wide=True" in source[start:end], name
+        assert "wide=True" in method_body(name), name
 
 
 def test_delete_a_branch_is_not_in_the_current_branch_header():
@@ -207,10 +202,7 @@ def test_group_delete_dialog_folds_projects_but_opens_the_flagged_ones():
     """The folded project rows of the group Delete branch dialog start open where
     the summary flags them (commits lost, new push URL): never hidden behind a
     click (§3: a new destination is confirmed; work lost is shown first)."""
-    import re
-    source = (Path(summaries.__file__).parents[1] / "window.py").read_text(encoding="utf-8")
-    start = re.search(r"\n    async def _confirm_group_delete\(", source).start()
-    body = source[start:re.search(r"\n    (async )?def ", source[start + 1:]).start() + start + 1]
+    body = method_body("_confirm_group_delete")
     assert "summaries.delete_project_summary(" in body
     assert "dialogs.folded_list(" in body and "expanded=attention" in body
 
@@ -221,16 +213,14 @@ def test_security_confirmations_use_the_helpers():
     another branch or several URLs, group push) go through dialogs.confirm / choose /
     ask, so Esc always keeps things as they are. Only the group push makes its action
     the default, and only when nothing needs attention (as before the refactoring R1d
-    step 2b round 2, 2026-12-07); the switches keep their "Keep them off" wording."""
+    step 2b round 2, 2026-12-07); the switches keep their "Keep them off" wording.
+    Push to another branch or several URLs are warnings of the push summary since
+    2026-12-15 (test_confirm_summary): the summary goes through dialogs.choose and
+    proceeds by default only without a warning."""
     import re
-    source = (Path(summaries.__file__).parents[1] / "window.py").read_text(encoding="utf-8")
-
-    def method(name: str) -> str:
-        start = re.search(rf"\n    (async )?def {name}\(", source).start()
-        return source[start:re.search(r"\n    (async )?def ", source[start + 1:]).start() + start + 1]
-
+    method = method_body
     for name in ("_confirm_worktree_elsewhere", "_review_programs", "_review_hooks", "_review_https",
-                 "_stage_folders", "_on_push_requested", "_check_destinations", "_confirm_push",
+                 "_stage_folders", "_on_push_requested", "_check_destinations",
                  "_on_group_push_requested"):
         body = method(name)
         assert "Adw.AlertDialog(" not in body, name
@@ -291,9 +281,9 @@ def test_type_pills_come_from_one_module_also_on_the_commit_page():
         text = path.read_text(encoding="utf-8")
         if path.name != "type_pills.py":
             assert "def fill_type_pills" not in text and "more type" not in text, path.name
-    for name in ("push_page.py", "group_push_page.py", "commit_page.py"):
+    for name in ("push_page.py", "group_push_page.py", "workspace_page.py"):
         assert "from gitcc.widgets.type_pills import fill_type_pills" in (src / name).read_text(encoding="utf-8")
-    commit = (src / "commit_page.py").read_text(encoding="utf-8")
+    commit = (src / "workspace_page.py").read_text(encoding="utf-8")
     assert "fill_type_pills(self._staged_types, staged, self._staged_tree" in commit
 
 
@@ -303,7 +293,7 @@ def test_dry_run_lines_and_project_chips_come_from_one_module():
     same everywhere; the project chips of group mode come from widgets/project_chips.py
     (explorer step B reuses both; owner 2026-12-07: extract, never copy)."""
     src = Path(summaries.__file__).parents[1]
-    for path in [src / "window.py", *(src / "widgets").glob("*.py")]:
+    for path in dict.fromkeys([*window_files(), *(src / "widgets").glob("*.py")]):
         text = path.read_text(encoding="utf-8")
         if path.name != "dry_run_line.py":
             assert "dry run failed:" not in text and "badge.value" not in text, path.name
@@ -321,7 +311,7 @@ def test_repeated_dialog_lines_have_one_wording():
     assert "each project's reflog (git reflog)" in summaries.reflog_note(group=True)
     assert summaries.protected_note("main") == "main is a protected branch (safety.protected_branches)."
     src = Path(summaries.__file__).parents[1]
-    for path in [src / "window.py", *(src / "widgets").glob("*.py")]:
+    for path in dict.fromkeys([*window_files(), *(src / "widgets").glob("*.py")]):
         text = path.read_text(encoding="utf-8")
         if path.name != "summaries.py":
             assert "can still be found for a while" not in text, path.name
@@ -338,8 +328,8 @@ def test_window_dialogs_and_toasts_come_from_one_place():
     identity, group name) keep their action off while the input is invalid
     (refactoring R1d steps 2b and 3, 2026-12-07)."""
     src = Path(summaries.__file__).parents[1]
-    window = (src / "window.py").read_text(encoding="utf-8")
-    for path in [src / "window.py", *(src / "widgets").glob("*.py")]:
+    window = window_source()
+    for path in dict.fromkeys([*window_files(), *(src / "widgets").glob("*.py")]):
         if path.name != "dialogs.py":  # R1d step 3: the widget modules too
             assert "Adw.AlertDialog(" not in path.read_text(encoding="utf-8"), path.name
     assert window.count("Adw.Toast(") == 1
@@ -404,7 +394,7 @@ def test_status_texts_are_escaped_and_source_views_follow_one_scheme():
     widgets/source_view.py, for the diff pane and the explorer's file view
     (refactoring R1c, 2026-12-07)."""
     src = Path(summaries.__file__).parents[1]
-    for path in [src / "window.py", *(src / "widgets").glob("*.py")]:
+    for path in dict.fromkeys([*window_files(), *(src / "widgets").glob("*.py")]):
         text = path.read_text(encoding="utf-8")
         for line in text.splitlines():
             if ".set_description(" in line:
@@ -414,12 +404,13 @@ def test_status_texts_are_escaped_and_source_views_follow_one_scheme():
 
 
 def test_one_line_warnings_use_one_widget():
-    """A one-line warning (detached HEAD on the Commit page; protected branch and
-    fast-forward hint on the Branches page, also in group mode) is a WarningLine:
-    always the warning icon with its words, never color alone (§4.11), and hidden
-    whenever it has nothing to say (refactoring R1c, 2026-12-07)."""
+    """A one-line warning (protected branch and fast-forward hint on the Branches
+    page, also in group mode) is a WarningLine: always the warning icon with its
+    words, never color alone (§4.11), and hidden whenever it has nothing to say
+    (refactoring R1c, 2026-12-07). (The Workspace page's detached HEAD line went with
+    its header, 2026-12-15: the detached HEAD banner says it.)"""
     src = Path(summaries.__file__).parent
-    for name in ("commit_page.py", "branches_page.py", "group_branches_view.py"):
+    for name in ("branches_page.py", "group_branches_view.py"):
         text = (src / name).read_text(encoding="utf-8")
         assert "WarningLine(" in text and 'Gtk.Box(spacing=6, visible=False, css_classes=["warning"])' not in text, name
     line = (src / "warning_line.py").read_text(encoding="utf-8")
@@ -445,8 +436,8 @@ def test_membership_messages_say_what_happened_to_the_link():
 
 
 def test_project_filter_from_the_pills():
-    """The pills of the context band filter the pages by project (owner,
-    2026-12-08): a click shows only that project, a click on the only one shown
+    """The project filter (owner, 2026-12-08; the sidebar's rows since M28) narrows
+    the pages: a click shows only that project, a click on the only one shown
     shows all again, Ctrl+click adds or removes one; never nothing (removing the
     last shows all); the band says how many are shown."""
     labels = ["app", "api", "web"]
@@ -463,22 +454,20 @@ def test_project_filter_from_the_pills():
 
 
 def test_one_project_filter_never_on_the_push_page():
-    """The pills of the context band are the one project filter (owner,
-    2026-12-08): the Branches and Files pages have no project list of their own;
+    """The sidebar's project rows are the one project filter (owner, 2026-12-08;
+    M28, they replaced the band's pills): the Branches and Files pages have no project list of their own;
     the Commit page's folder ticks take only the projects shown (stage_filter); the
     group Push page is never narrowed (the commits shown are the commits sent,
     CLAUDE.md §3) and says so while the filter is on."""
     src = Path(summaries.__file__).parent
-    for name in ("group_branches_view.py", "files_page.py"):
+    for name in ("group_branches_view.py", "workspace_page.py"):
         assert "ProjectChips" not in (src / name).read_text(encoding="utf-8"), name
-    commit = (src / "commit_page.py").read_text(encoding="utf-8")
+    commit = (src / "workspace_page.py").read_text(encoding="utf-8")
     assert "return self._visible" in commit
     assert "return self._in_projects(change.path) and self._filter.shows(change)" in commit
     push = (src / "group_push_page.py").read_text(encoding="utf-8")
     assert "set_projects_shown" not in push and "summaries.PUSH_NOT_FILTERED" in push
-    window = (src.parent / "window.py").read_text(encoding="utf-8")
-    start = window.index("def _on_projects_shown")
-    body = window[start:window.index("\n    def ", start + 1)]
+    body = method_body("_on_projects_shown")
     assert "self._group_push_page.set_project_filter_on(shown is not None)" in body
     assert "_group_push_page.set_projects_shown" not in body
 
@@ -508,22 +497,20 @@ def test_group_push_badge_counts_every_project():
 def test_group_branch_is_chosen_in_the_context_band():
     """In group mode the context band's branch is a dropdown, as in one repository
     (owner, 2026-12-08: it could be changed only on the Branches page): it offers
-    every branch, the same list as the Branches page's (switch_choices: those not
-    local everywhere with their note), and goes through the window's one switch
-    path (all or nothing, the plan asked first when a branch is taken or created);
-    after a Cancel or a refusal both dropdowns go back to the group's branch."""
+    every branch (switch_choices: those not local everywhere with their note), and
+    goes through the window's one switch path (all or nothing, the plan asked
+    first when a branch is taken or created); after a Cancel or a refusal it goes
+    back to the group's branch. Since M32 it is the only place that switches: the
+    Branches page's right dropdown is the merge destination."""
     src = Path(summaries.__file__).parent
     bar = (src / "group_bar.py").read_text(encoding="utf-8")
     assert "branch_dropdown(BranchKind.CURRENT)" in bar and "switch_choices(members, group.branch)" in bar
+    assert "noted_factory(" in bar
     view = (src / "group_branches_view.py").read_text(encoding="utf-8")
-    assert "switch_choices(members, branch)" in view and "not offered on the right" not in view
-    for text in (bar, view):
-        assert "noted_factory(" in text
+    assert '"switch-requested": (' not in view and 'self.emit("switch-requested"' not in view
     assert 'self.emit("switch-requested", name)' in bar and 'action_name="win.new-branch"' in bar
-    window = (src.parent / "window.py").read_text(encoding="utf-8")
-    assert 'self._group_bar.connect("switch-requested", self._on_group_switch_requested)' in window
-    start = window.index("def _group_dropdowns_back")
-    body = window[start:window.index("\n    def ", start + 1)]
+    assert 'self._group_bar.connect("switch-requested", self._on_group_switch_requested)' in window_source()
+    body = method_body("_group_dropdowns_back")
     assert "self._branches_page.update_group()" in body and "self._update_context_band()" in body
 
 
@@ -568,7 +555,7 @@ def test_wrapping_rows_and_no_flowbox():
     assert wrap_rows([200, 30], 100, 6) == [[0], [1]]
     assert wrap_rows([], 100, 6) == []
     src = Path(summaries.__file__).parents[1]
-    for path in [src / "window.py", *(src / "widgets").glob("*.py")]:
+    for path in dict.fromkeys([*window_files(), *(src / "widgets").glob("*.py")]):
         assert "Gtk.FlowBox(" not in path.read_text(encoding="utf-8"), path.name
 
 
@@ -579,11 +566,11 @@ def test_wrapping_parts_are_not_toolbar_top_bars():
     and a group of 20 projects left an empty band over half the page (owner,
     2026-12-08). Top bars hold only header bars and the 3 px strip."""
     src = Path(summaries.__file__).parents[1]
-    window = (src / "window.py").read_text(encoding="utf-8")
+    window = window_source()
     for part in ("self._context_band", "self._banner", "self._trust_banner"):
         assert f"add_top_bar({part})" not in window, part
         assert f"content.append({part})" in window, part
-    for path in [src / "window.py", *(src / "widgets").glob("*.py")]:
+    for path in dict.fromkeys([*window_files(), *(src / "widgets").glob("*.py")]):
         for line in path.read_text(encoding="utf-8").splitlines():
             if "add_top_bar(" in line:
                 assert any(ok in line for ok in ("HeaderBar", "header", "bar)", "self._strip")), \
@@ -617,7 +604,7 @@ def test_background_work_is_held_until_done():
 
     asyncio.run(scenario())
     src = Path(summaries.__file__).parents[1]
-    bare = sorted(str(p.relative_to(src)) for p in [src / "window.py", *(src / "widgets").glob("*.py")]
+    bare = sorted(str(p.relative_to(src)) for p in dict.fromkeys([*window_files(), *(src / "widgets").glob("*.py")])
                   if "ensure_future(" in p.read_text(encoding="utf-8") and p.name != "background.py")
     assert bare == []
 
@@ -628,9 +615,9 @@ def test_shortcuts_are_one_list():
     <Control> (Ctrl on Linux, ⌘ on macOS), and no key is given to two actions; the
     pages keep the switcher's order."""
     accels = shortcuts.accelerators()
-    assert accels["win.page::commit"] == ["<Alt>1"] and accels["win.pull"] == ["<Primary><Shift>l"]
-    # The Files page (M26, owner 2026-12-07): Alt+4, Init moves to Alt+5.
-    assert accels["win.page::files"] == ["<Alt>4"] and accels["win.page::init"] == ["<Alt>5"]
+    assert accels["win.page::workspace"] == ["<Alt>1"] and accels["win.pull"] == ["<Primary><Shift>l"]
+    # Commit and Files joined as Workspace (M27): Init back on Alt+4.
+    assert accels["win.page::init"] == ["<Alt>4"]
     assert accels["win.shortcuts"] == ["<Primary>question"]
     every = [a for s in shortcuts.SHORTCUTS for a in s.accels]
     assert len(every) == len(set(every))
@@ -673,20 +660,13 @@ def test_branches_message_next_steps():
 
 
 def test_group_commit_texts_per_project():
-    """Group mode (M16): totals per project, never summed, with "–" for a project
-    without changes; the line under the message names every project the commit goes
-    to before it happens; the button counts files and projects. The totals are one
-    item per project, so the page wraps between projects, never inside one (a
-    single line of 20 projects made the window wider than the screen)."""
+    """Group mode (M16): the line under the message names every project the commit
+    goes to before it happens; the button counts files and projects. (The page's
+    per-project totals went with its header, owner 2026-12-15: the tree's root
+    rows say them.)"""
     by_project = {"app": [change("app/a.py", "M"), change("app/b.py", "M")],
                   "api": [change("api/c.py", "A")],
                   "site": []}
-    assert summaries.group_totals(by_project) == ["app 2 modified", "api 1 added", "site –"]
-    # One wrapping label: the only plain spaces are after each "·" between projects.
-    line = summaries.group_totals_line(by_project)
-    nb = summaries.NO_BREAK
-    assert line == f"app{nb}2{nb}modified{nb}{nb}·   api{nb}1{nb}added{nb}{nb}·   site{nb}–"
-    assert line.count(" ") == 2 * 3  # the three after each of the two "·"
     assert summaries.staged_projects(by_project) == ["app", "api"]
     assert summaries.group_commit_line(["app", "api"], "Group-Commit") == (
         "Commits in app and api, each ending with the same line Group-Commit: <id>")

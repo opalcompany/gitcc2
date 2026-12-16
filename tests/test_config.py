@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import window_files
 from gitcc import config
 from gitcc.git.history import CommandHistory, record_to_dict
 from gitcc.git.init_ops import suggest_remote_name
@@ -49,7 +50,7 @@ def test_sensitive_patterns_in_one_place():
     assert config.Config({"safety.warn_sensitive": False}).sensitive_patterns() is None
     assert config.Config({"safety.sensitive_patterns": []}).sensitive_patterns() == ()
     src = Path(config.__file__).parent
-    for path in [src / "window.py", *(src / "widgets").glob("*.py")]:
+    for path in [*window_files(), *(src / "widgets").glob("*.py")]:
         assert 'cfg["safety.warn_sensitive"]' not in path.read_text(encoding="utf-8"), path.name
 
 

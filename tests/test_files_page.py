@@ -341,3 +341,61 @@ def test_group_file_reads_go_to_its_own_project(tmp_path):
     assert [e.commit.summary for e in api_history.entries] == ["Initial commit"]
     assert versions.path == "README.md" and versions.disk.blob == versions.head.blob
     assert own == "."
+
+
+def test_file_panel_tabs_say_why_they_do_not_apply():
+    """The file panel (M27 W2): a tab that cannot show anything is insensitive with
+    its reason, never an empty or misleading view. A folder has only Changes (where
+    there is a Changes tab); an untracked file has no versions and no history, so
+    the panel shows another tab; the tab chosen comes back with the next file it
+    fits."""
+    from types import SimpleNamespace
+
+    from gitcc.git.models import FileChange
+    from gitcc.widgets.file_tabs import (
+        CHANGES, CONTENT, FOLDER_REASON, HISTORY, UNTRACKED_REASON, VERSIONS, shown_tab, tab_problems)
+    workspace = (CHANGES, CONTENT, VERSIONS, HISTORY)
+    folder = SimpleNamespace(is_folder=True, change=None)
+    new = SimpleNamespace(is_folder=False, change=FileChange("n.py", "?", "?", "untracked"))
+    tracked = SimpleNamespace(is_folder=False, change=FileChange("a.py", ".", "M", "ordinary"))
+    assert tab_problems(folder, True) == {CONTENT: FOLDER_REASON, VERSIONS: FOLDER_REASON, HISTORY: FOLDER_REASON}
+    assert tab_problems(folder, False) == {}  # the Files page: each tab says "select a file"
+    assert tab_problems(new, True) == {VERSIONS: UNTRACKED_REASON, HISTORY: UNTRACKED_REASON}
+    assert tab_problems(tracked, True) == {} and tab_problems(None, True) == {}
+    assert shown_tab(HISTORY, workspace, tab_problems(folder, True)) == CHANGES
+    assert shown_tab(HISTORY, workspace[1:], tab_problems(new, False)) == CONTENT
+    assert shown_tab(HISTORY, workspace, tab_problems(tracked, True)) == HISTORY
+
+
+def test_file_panel_is_the_one_copy():
+    """Extract, never copy (owner, 2026-12-07): the file's tabs, their lists and its
+    actions live in widgets/file_panel.py; the Workspace page uses it (M27 W3, the
+    Changes tab on) and keeps no copy."""
+    src = Path(__file__).resolve().parent.parent / "src" / "gitcc" / "widgets"
+    for name in ("_load_versions", "_load_history", "_on_open_commit", "_show_compare", "= VersionsList()"):
+        holders = [p.name for p in src.glob("*.py") if name in p.read_text(encoding="utf-8")]
+        assert holders == ["file_panel.py"], (name, holders)
+    assert "FilePanel(changes=True)" in (src / "workspace_page.py").read_text(encoding="utf-8")
+
+
+def test_workspace_is_one_page_for_every_file():
+    """M27 (owner, 2026-12-13): the Commit and Files pages are one, Workspace; no
+    page is left behind that a shortcut or a "Show in…" could still open. The
+    switcher is Workspace · Push · Branches · Init on Alt+1…4; every "Show in
+    Workspace" lands there with the file revealed; Deleted earlier is a box of its
+    filters; "Show history" opens the History tab, never another page."""
+    from gitcc import shortcuts
+    root = Path(__file__).resolve().parent.parent / "src" / "gitcc"
+    accels = shortcuts.accelerators()
+    assert [accels[f"win.page::{p}"] for p in ("workspace", "push", "branches", "init")] == [
+        ["<Alt>1"], ["<Alt>2"], ["<Alt>3"], ["<Alt>4"]]
+    assert "win.page::commit" not in accels and "win.page::files" not in accels
+    every = "\n".join(p.read_text(encoding="utf-8") for p in root.rglob("*.py"))
+    for old in ('set_visible_child_name("commit")', 'set_visible_child_name("files")', "_files_page",
+                "_commit_page", "FilesPage(", "CommitPage("):
+        assert old not in every, old
+    page = (root / "widgets" / "workspace_page.py").read_text(encoding="utf-8")
+    assert "BOXES_HERE = (*BOXES, DELETED_BOX)" in page and '("Show history", "history")' in page
+    assert "self._panel.set_tab(HISTORY)" in page
+    show = (root / "win" / "commit.py").read_text(encoding="utf-8")
+    assert 'set_visible_child_name("workspace")\n        self._workspace_page.reveal(path)' in show

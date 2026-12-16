@@ -7,7 +7,8 @@ the process-safety rules of CLAUDE.md §3 rely on POSIX sessions and process gro
 The rest of the app never checks the operating system itself.
 
 Covers:
-- starting git in its own session and terminating its whole process group;
+- starting git in its own session and terminating its whole process group; git
+  found by its absolute path, PATH reduced to its absolute folders;
 - opening files and folders with GTK's launchers (never xdg-open / open processes);
 - OS-specific hints: GVFS paths on Linux, /Volumes on macOS, install commands.
 
@@ -18,6 +19,7 @@ module, and the tests run without a display (and without gi.require_version).
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import sys
 from collections.abc import Callable
@@ -62,6 +64,23 @@ def terminate_process_group(pid: int) -> None:
         os.killpg(pid, signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
         pass
+
+
+def absolute_path(value: str) -> str:
+    """PATH with only its absolute folders (security review 2026-12-14, (b)). An
+    empty entry (`PATH=$PATH:`) or a relative one ("bin", "~/bin" unexpanded) means
+    the current folder or a folder under it: git runs with the repository's root
+    as current folder, so a file called `git` (or `ssh`, which git starts) in a
+    cloned repository would run instead of the real one."""
+    return os.pathsep.join(p for p in value.split(os.pathsep) if p and os.path.isabs(p))
+
+
+def find_git(path_value: str) -> str | None:
+    """The absolute path of the `git` gitcc starts, searched only in the absolute
+    folders of `path_value` (PATH); None when there is none. Never relative to the
+    current folder (shutil.which with an empty path finds nothing)."""
+    found = shutil.which("git", path=absolute_path(path_value))
+    return found if found is not None and os.path.isabs(found) else None
 
 
 # ---------------------------------------------------------------------------

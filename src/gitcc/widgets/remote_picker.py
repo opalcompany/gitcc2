@@ -13,6 +13,7 @@ from gi.repository import Gio, GLib, Gtk
 from gitcc.git.models import RepoState
 from gitcc.git.runner import redact
 from gitcc.git.urls import blocked_protocol
+from gitcc.widgets import upstream_text
 
 
 def remote_picker() -> Gtk.MenuButton:
@@ -50,16 +51,32 @@ def update_remote_picker(button: Gtk.MenuButton, state: RepoState | None) -> Non
     """Shown only when there is more than one remote to choose from."""
     remotes = state.remotes if state is not None else ()
     button.set_visible(len(remotes) > 1)
-    key = (tuple((r.name, r.fetch_url) for r in remotes), state.selected_remote if state else None)
+    # Milestone 30: the default (the upstream's remote) marked, "Make default" for
+    # the same branch on the other remotes.
+    marks = upstream_text.remote_marks(state)
+    default_note = upstream_text.default_note(state)
+    key = (tuple((r.name, r.fetch_url) for r in remotes), state.selected_remote if state else None,
+           tuple(sorted(marks.items())), default_note)
     if getattr(button, "_gitcc_key", None) == key:
         return  # unchanged: keep the menu (it may be open)
     button._gitcc_key = key
     menu = Gio.Menu()
+    choose = Gio.Menu()
+    offers = Gio.Menu()
     for remote in remotes:
         url = redact(remote.fetch_url) if remote.fetch_url else "(no URL)"
         mark = "✓ " if state is not None and remote.name == state.selected_remote else ""
         blocked = " · protocol not allowed" if blocked_protocol(remote.fetch_url) else ""
-        item = Gio.MenuItem.new(f"{mark}{remote.name}   {url}{blocked}", None)
+        this = marks.get(remote.name, upstream_text.RemoteMark())
+        default = f" · {default_note}" if this.default else ""
+        item = Gio.MenuItem.new(f"{mark}{remote.name}   {url}{default}{blocked}", None)
         item.set_action_and_target_value("win.select-remote", GLib.Variant("s", remote.name))
-        menu.append_item(item)
+        choose.append_item(item)
+        if this.make_default:
+            offer = Gio.MenuItem.new(f"Make {this.make_default} the default…", None)
+            offer.set_action_and_target_value("win.make-default", GLib.Variant("s", this.make_default))
+            offers.append_item(offer)
+    menu.append_section(None, choose)
+    if offers.get_n_items():
+        menu.append_section(None, offers)
     button.set_menu_model(menu)

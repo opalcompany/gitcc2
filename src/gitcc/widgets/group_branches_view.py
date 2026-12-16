@@ -4,17 +4,19 @@ sub-steps", approved 2026-12-04): the group behaves like one repository.
     freshness row     the oldest fetch among the projects
     project chips     [app] [api] [web]: which projects' commits are listed
     two panels        source (any branch of any project, "in 2 of 3 projects") →
-                      the group's branch (the local names every project has;
-                      choosing one switches every project, all or nothing)
+                      the merge destination (the local names every project has,
+                      the group's branch by default; M32: choosing one never
+                      switches, only the band does)
                       each lists the commits of every project, newest first, with
                       the project's label; then the common history, dimmed
     options           "Only differences", Explore…, Delete a branch… ▾
-    action bar        "Merge [source] → into [branch] in 3 projects · mode", the dry
-                      run of every project (step 3b), the command, [Overwrite with
-                      <remote>/<branch>…] [Merge in n projects… ▾]; all or nothing:
-                      conflicts expected anywhere keep Merge off (merge that project
-                      alone first). New branch… and Delete a branch… (step 3c) act on
-                      every project, through the window's win.* actions.
+    action bar        "Merge [source] → into [branch] in 3 projects", the dry run of
+                      every project (step 3b), [Merge…]: the one "Merge…" window
+                      (M31, group mode 2026-12-16), as for one repository; all or
+                      nothing: conflicts expected anywhere keep its merges off (merge
+                      that project alone first). Delete a branch… (step 3c) acts on
+                      every project, through the window's win.* actions; New branch…
+                      is the band's only (M32).
 
 The view only reports requests; the window confirms and runs.
 """
@@ -22,6 +24,7 @@ The view only reports requests; the window confirms and runs.
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 
 from gi.repository import Adw, Gio, GLib, GObject, Gtk
 
@@ -29,25 +32,26 @@ from gitcc import config
 from gitcc.git.group_branches import (
     GroupComparison,
     GroupMergePreview,
-    SwitchNote,
     deletable_names,
     group_locals,
     group_merge_verdict,
     group_sources,
     in_projects,
     oldest_fetch,
-    switch_choices,
 )
-from gitcc.git.merge import STRATEGIES, Strategy, into_protected, merge_args, merge_blocked
+from gitcc.git.merge import Strategy, into_protected, merge_blocked
+from gitcc.git.models import Operation
 from gitcc.git.repo import COMMON_HISTORY
-from gitcc.git.runner import GitError, display_command, explain
+from gitcc.git.runner import GitError, explain
 from gitcc.widgets import background, layout, summaries
-from gitcc.widgets.branch_style import branch_dropdown, noted_factory
+from gitcc.widgets.branch_style import branch_dropdown
 from gitcc.widgets.branch_css import BranchKind
 from gitcc.widgets.branch_panels import CommitPanel, align_lists, fill_sides
-from gitcc.widgets.branch_style import STATEMENT, Chip, Dim, Sentence, set_group_tint
+from gitcc.widgets.branch_style import STATEMENT, Chip, Sentence, set_group_tint
 from gitcc.widgets.delete_menu import delete_menu, delete_menu_button
 from gitcc.widgets.dry_run_line import DryRunLine
+from gitcc.widgets.merge_choice import GroupFacts, MergeInput, group_facts, group_preview, group_view
+from gitcc.widgets.merge_choice import options as merge_options
 from gitcc.widgets.warning_line import WarningLine
 
 
@@ -55,10 +59,10 @@ class GroupBranchesView(Gtk.Box):
     __gtype_name__ = "GitccGroupBranchesView"
 
     __gsignals__ = {
-        "switch-requested": (GObject.SignalFlags.RUN_FIRST, None, (str,)),  # the group's new branch
-        # (source, Strategy, GroupMergePreview): the window confirms and runs it
-        "merge-requested": (GObject.SignalFlags.RUN_FIRST, None, (str, object, object)),
-        "overwrite-requested": (GObject.SignalFlags.RUN_FIRST, None, (str,)),  # the group's remote branch
+        # "Merge…" (M31): the window asks merge_input() and opens the "Merge…" window.
+        "merge-window-requested": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        # The comparison, the dry run or a project's state changed (an open window reads again).
+        "merge-facts-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
         # The explorer in group mode (step B): ("left" / "right" / "", project, full id), "" for none.
         "explore-requested": (GObject.SignalFlags.RUN_FIRST, None, (str, str, str)),
     }
@@ -69,6 +73,11 @@ class GroupBranchesView(Gtk.Box):
         self._sources: list[str] = []
         self._have: dict[str, list[str]] = {}
         self._locals: list[str] = []
+        # M32: the destination chosen on the right when not the group's branch, and
+        # the group's branch then (a switch from the band resets it).
+        self._target: str | None = None
+        self._target_branch: str | None = None
+        self._compared_target: str | None = None
         self._shown_projects: set[str] | None = None  # None: all
         self._comparison: GroupComparison | None = None
         self._error: str | None = None
@@ -87,17 +96,18 @@ class GroupBranchesView(Gtk.Box):
         fresh.append(Adw.SplitButton(label="Fetch", action_name="win.fetch", menu_model=fetch_menu,
                                      tooltip_text="Fetch the group's remote in every project"))
         self.append(fresh)
-        # Whose commits the lists show: the pills of the context band (owner,
-        # 2026-12-08: no list of projects of its own here), set_projects_shown.
+        # Whose commits the lists show: the window's project filter, the sidebar's
+        # rows (owner, 2026-12-08: no list of projects of its own here; M28),
+        # set_projects_shown.
 
         self._source, self._source_model = branch_dropdown()
         self._source.set_tooltip_text("Any branch of any project of the group")
         self._source.connect("notify::selected", self._on_source_selected)
         self._left = CommitPanel(self._source, BranchKind.REMOTE, "")
         self._current, self._current_model = branch_dropdown(BranchKind.CURRENT)
-        self._current_notes: dict[str, SwitchNote] = {}
-        self._current.set_list_factory(noted_factory(self._current_notes))
-        self._current.set_tooltip_text("The group's branch: choose another to switch every project to it")
+        self._current.set_tooltip_text("The branch that receives the merge in every project: the group's, or "
+                                       "another local branch every project has (nothing is switched; switch "
+                                       "from the bar at the top)")
         self._current.connect("notify::selected", self._on_current_selected)
         self._right = CommitPanel(self._current, BranchKind.CURRENT, "")
         self._right.set_kind(BranchKind.CURRENT, "group branch")
@@ -107,12 +117,9 @@ class GroupBranchesView(Gtk.Box):
                                                                      commit.oid))
         self._right.set_on_activate(lambda commit, project: self.emit("explore-requested", "right", project or "",
                                                                       commit.oid))
-        # Step 3c: New branch… here and Delete a branch… under the panels (owner,
-        # 2026-12-09: not in the group branch's header), in every project (win.*
-        # actions, which act on the group in group mode).
-        self._right.add_header_widget(Gtk.Button(label="New branch…", action_name="win.new-branch",
-                                                 tooltip_text="A new branch in every project, from a local "
-                                                              "branch every project has"))
+        # Step 3c: Delete a branch… under the panels (owner, 2026-12-09: not in the
+        # group branch's header), in every project (win.* actions, which act on the
+        # group in group mode). New branch… is the band's only (M32).
         self._delete_menu = delete_menu_button("Delete one of the other local branches in every project that "
                                                "has it (never the group's branch)")
         self._source_menu = Gtk.MenuButton(icon_name="view-more-symbolic", css_classes=["flat"], visible=False,
@@ -163,43 +170,27 @@ class GroupBranchesView(Gtk.Box):
         what.append(self._dry)
         self._protected = WarningLine()
         what.append(self._protected)
-        self._command = Gtk.Label(xalign=0, selectable=True, wrap=True, css_classes=["monospace", "caption"])
-        what.append(self._command)
         bar.append(what)
         right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=layout.INNER, valign=Gtk.Align.END)
         self._reason = Gtk.Label(xalign=1, wrap=True, max_width_chars=44, css_classes=["dim-label"])
         right.append(self._reason)
-        menu = Gio.Menu()
-        for strategy, title, _description in STRATEGIES:
-            item = Gio.MenuItem.new(title, None)
-            item.set_action_and_target_value("groupbranches.strategy", GLib.Variant("s", strategy.value))
-            menu.append_item(item)
-        self._merge = Adw.SplitButton(label="Merge", menu_model=menu, halign=Gtk.Align.END,
-                                      dropdown_tooltip="How to merge", css_classes=["suggested-action"])
+        # M31 in group mode (owner, 2026-12-16): the same one window as for a single
+        # repository (Merge ▾'s modes and the overwrite with the group's remote branch).
+        self._merge = Gtk.Button(label="Merge…", halign=Gtk.Align.END, css_classes=["suggested-action"],
+                                 tooltip_text="Choose how, in every project, and see the result before "
+                                              "anything happens")
         self._merge.connect("clicked", self._on_merge_clicked)
-        self._overwrite = Gtk.Button(halign=Gtk.Align.END, visible=False, css_classes=["destructive-action"])
-        self._overwrite.connect("clicked", self._on_overwrite_clicked)
-        buttons = Gtk.Box(spacing=layout.INNER, halign=Gtk.Align.END)
-        buttons.append(self._overwrite)
-        buttons.append(self._merge)
-        right.append(buttons)
+        right.append(self._merge)
         bar.append(right)
         self._bar = bar
         self.append(bar)
 
-        self._strategy = Strategy.FAST_FORWARD
         self._preview: GroupMergePreview | None = None
         self._preview_error: str | None = None
         self._preview_key: tuple | None = None
         self._preview_token = 0
         self._previewing = False
         self._busy = False
-        actions = Gio.SimpleActionGroup()
-        strategy_action = Gio.SimpleAction.new_stateful("strategy", GLib.VariantType.new("s"),
-                                                        GLib.Variant("s", self._strategy.value))
-        strategy_action.connect("change-state", self._on_strategy)
-        actions.add_action(strategy_action)
-        self.insert_action_group("groupbranches", actions)
         self.connect("map", lambda *_: self._load())
 
     # -- public API -------------------------------------------------------------------
@@ -208,12 +199,13 @@ class GroupBranchesView(Gtk.Box):
         """The GroupRepo, or None when group mode ends."""
         self._group = group
         self._comparison = self._error = None
+        self._target = self._target_branch = self._compared_target = None
         self._common = COMMON_HISTORY
         self._shown_projects = None
         self.update()
 
     def set_projects_shown(self, shown: set[str] | None) -> None:
-        """The projects the pills of the context band show, None for all: only the
+        """The projects the window's filter shows (the sidebar's rows), None for all: only the
         lists; switch, merge and the rest still act on every project."""
         self._shown_projects = shown
         self._fill_panels()
@@ -230,11 +222,17 @@ class GroupBranchesView(Gtk.Box):
         self._arrow.set_label("↓" if narrow else "→")
 
     def select_source(self, name: str) -> None:
+        """A group pull that diverged: `name` into the group's branch (M32: a
+        destination chosen before is dropped)."""
+        self._choose_destination(None)
+        self._fill_dropdowns()
         if name in self._sources:
             self._source.set_selected(self._sources.index(name))  # loads it (_on_source_selected)
 
     def update(self) -> None:
         """After every refresh of any project."""
+        if (self._group.branch if self._group else None) != self._target_branch:
+            self._target = None  # switched from the band: the group's branch again
         self._fill_dropdowns()
         self._render()
         if self.get_mapped():
@@ -250,27 +248,29 @@ class GroupBranchesView(Gtk.Box):
         members = self._members()
         group = self._group
         branch = group.branch if group else None
-        # Every branch, those not local everywhere with what switching does (owner,
-        # 2026-12-08; the same list as the context band's dropdown).
-        targets, notes = switch_choices(members, branch)
-        sources = group_sources(members, branch)
+        # M32: the destinations are the local branches every project has (merge_into
+        # needs the branch in each); the group's branch first if a project lacks it.
+        targets = group_locals(members)[0]
+        if branch and branch not in targets:
+            targets = [branch, *targets]
+        changed = targets != self._locals
+        self._locals = targets  # before self.destination reads them
+        destination = self.destination
+        sources = group_sources(members, destination)
         self._have = dict(sources)
         self._filling = True
         try:
-            if targets != self._locals or notes != self._current_notes:
-                self._locals = targets
-                self._current_notes.clear()
-                self._current_notes.update(notes)
+            if changed:
                 self._current_model.splice(0, self._current_model.get_n_items(), targets)
-            if branch in targets:
-                self._current.set_selected(targets.index(branch))
+            if destination in targets:
+                self._current.set_selected(targets.index(destination))
             names = [name for name, _have in sources]
             current = self.source
             if names != self._sources:
                 self._sources = names
                 self._source_model.splice(0, self._source_model.get_n_items(), names)
             # Keep the choice; else the group's remote branch; else the first.
-            remote = f"{group.remote}/{branch}" if group and group.remote and branch else None
+            remote = f"{group.remote}/{destination}" if group and group.remote and destination else None
             for candidate in (current, remote, names[0] if names else None):
                 if candidate in names:
                     self._source.set_selected(names.index(candidate))
@@ -282,6 +282,42 @@ class GroupBranchesView(Gtk.Box):
     def source(self) -> str | None:
         index = self._source.get_selected()
         return self._sources[index] if 0 <= index < len(self._sources) else None
+
+    @property
+    def destination(self) -> str | None:
+        """The branch that receives the merge in every project (M32): the one chosen
+        on the right while every project still has it, else the group's branch."""
+        branch = self._group.branch if self._group else None
+        if self._target is not None and self._target in self._locals and self._target != branch:
+            return self._target
+        return branch
+
+    def _target_arg(self) -> str | None:
+        """None for the group's branch (each project's HEAD), else the destination."""
+        branch = self._group.branch if self._group else None
+        destination = self.destination
+        return None if destination == branch else destination
+
+    def _comparison_fits(self) -> bool:
+        c = self._comparison
+        return c is not None and c.source == self.source and self._compared_target == self._target_arg()
+
+    def _choose_destination(self, name: str | None) -> None:
+        """`name` becomes the destination (None: the group's branch); what was
+        compared for the previous one is dropped."""
+        branch = self._group.branch if self._group else None
+        if (name or branch) == self.destination:
+            return
+        self._target, self._target_branch = (None if name == branch else name), branch
+        self._comparison = self._error = self._compared_target = None
+        self._preview = self._preview_error = self._preview_key = None
+        self._preview_token += 1  # a dry run still running was for the previous destination
+        self._previewing = False
+        self._common = COMMON_HISTORY
+        self._fill_dropdowns()
+        self._fill_panels()
+        self._render()
+        self._load()
 
     def explore_source(self) -> tuple[str, BranchKind] | None:
         """The left branch and its kind, for the explorer in group mode (step B)."""
@@ -297,16 +333,16 @@ class GroupBranchesView(Gtk.Box):
         if group is None or source is None:
             return
         self._status.set_label("Comparing…")
-        background.start(self._compare(group, source, self._token, self._common))
+        background.start(self._compare(group, source, self._token, self._common, self._target_arg()))
 
-    async def _compare(self, group, source: str, token: int, common: int) -> None:
+    async def _compare(self, group, source: str, token: int, common: int, target: str | None) -> None:
         try:
-            comparison, error = await group.compare(source, common), None
+            comparison, error = await group.compare(source, common, target=target), None
         except (GitError, ValueError) as exc:
             comparison, error = None, explain(exc)
         if token != self._token or group is not self._group:
             return
-        self._comparison, self._error = comparison, error
+        self._comparison, self._error, self._compared_target = comparison, error, target
         self._fill_panels()
         self._render()
         self._maybe_preview()
@@ -314,13 +350,15 @@ class GroupBranchesView(Gtk.Box):
     # -- dry run (step 3b) ------------------------------------------------------------
 
     def _preview_key_now(self) -> tuple | None:
-        """What the dry run depends on: the source, every project's current commit
-        and the source's commit in each project."""
+        """What the dry run depends on: the source, every project's current commit,
+        the destination (None: the group's branch) and, in each project, the
+        source's and the destination's commits."""
         group, comparison = self._group, self._comparison
-        if group is None or comparison is None or comparison.source != self.source:
+        if group is None or not self._comparison_fits():
             return None
         heads = tuple((m.label, m.repo.state.head.oid if m.repo.state else None) for m in group.members)
-        return comparison.source, heads, tuple((label, c.tip) for label, c in comparison.per_project)
+        return (comparison.source, heads, tuple((label, c.tip, c.target_tip) for label, c in comparison.per_project),
+                self._compared_target)
 
     def _maybe_preview(self) -> None:
         key = self._preview_key_now()
@@ -330,11 +368,11 @@ class GroupBranchesView(Gtk.Box):
         self._preview_token += 1
         self._previewing = True
         self._render_action()
-        background.start(self._run_preview(self._group, key[0], self._preview_token))
+        background.start(self._run_preview(self._group, key[0], key[3], self._preview_token))
 
-    async def _run_preview(self, group, source: str, token: int) -> None:
+    async def _run_preview(self, group, source: str, target: str | None, token: int) -> None:
         try:
-            preview, error = await group.merge_preview(source), None
+            preview, error = await group.merge_preview(source, target), None
         except (GitError, ValueError) as exc:
             preview, error = None, explain(exc)
         if token != self._preview_token or group is not self._group:
@@ -357,10 +395,12 @@ class GroupBranchesView(Gtk.Box):
             return
         members, source = self._members(), self.source or ""
         fresh = (self._preview is not None and self._preview.source == source
-                 and self._preview_key == self._preview_key_now())
+                 and self._preview_key is not None and self._preview_key == self._preview_key_now())
         preview = self._preview if fresh else None
-        blocked = {label: reason for label, s in members if (reason := merge_blocked(s)) is not None}
-        result = group_merge_verdict(preview, self._strategy, blocked) if preview else None
+        blocked = self._blocked(members)
+        # The page's line reads every project's dry run as the simplest merge would;
+        # the window says what each way does.
+        result = group_merge_verdict(preview, Strategy.FAST_FORWARD, blocked) if preview else None
         if self._previewing:
             self._dry.set_running("dry run in every project…")
         elif self._preview_error and not preview:
@@ -369,51 +409,80 @@ class GroupBranchesView(Gtk.Box):
             self._dry.set_text("dry run:\n" + "\n".join(result.lines))
         else:
             self._dry.set_text("")
-        self._command.set_label(display_command(["git", *merge_args(source, self._strategy)]) + "   in each project"
-                                if source else "")
-        protected = into_protected(group.branch, config.current()["safety.protected_branches"])
-        self._protected.set_text(f"{group.branch} is a protected branch: you will be asked to confirm."
-                                 if protected else None)
-        reason = result.reason if result is not None else None
+        destination = self.destination or ""
+        protected = into_protected(destination, config.current()["safety.protected_branches"])
+        self._protected.set_text(summaries.protected_note(destination) if protected else None)
+
+        # "Merge…" opens the window while any of its ways is possible; else the reason.
+        facts = self.merge_input()
+        opts = merge_options(facts) if facts is not None else ()
+        possible = any(o.possible for o in opts)
+        reason = None if possible or not opts or self._previewing else opts[0].why_not
         self._reason.set_label(reason or "")
         self._reason.set_visible(bool(reason))
-        self._merge.set_label(f"Merge in {summaries.plural(len(result.projects), 'project')}…"
-                              if result is not None and result.projects else "Merge…")
-        self._merge.set_sensitive(result is not None and result.can_run and not self._busy
-                                  and not self._previewing)
+        self._merge.set_sensitive(possible and not self._busy)
+        self.emit("merge-facts-changed")
 
-        # Overwrite (owner, 2026-12-04: in 3b, for every project): with the group's
-        # own remote branch only; off when every project is exactly it already.
+    def merge_input(self) -> MergeInput | None:
+        """What the "Merge…" window shows in group mode (owner, 2026-12-16): every
+        project's comparison and dry run of the source selected now, as one; the
+        overwrite only with the group's own remote branch (owner, 2026-12-04)."""
+        group, source, destination = self._group, self.source, self.destination
+        if group is None or source is None or group.branch is None or destination is None:
+            return None
+        members = self._members()
+        comparison = self._comparison if self._comparison_fits() else None
+        fresh = (not self._previewing and self._preview is not None and self._preview.source == source
+                 and self._preview_key is not None and self._preview_key == self._preview_key_now())
+        preview = self._preview if fresh else None
+        blocked = self._blocked(members)
+        elsewhere = self._target_arg() is not None
         own = f"{group.remote}/{group.branch}" if group.remote else None
-        comparison = self._comparison
-        differs = any(s is not None and any(c.is_tracked_change for c in s.status.changes)
-                      for _l, s in members) or (
-            comparison is not None and comparison.source == source
-            and any(c.source_commits or c.current_commits for _l, c in comparison.per_project))
-        self._overwrite.set_visible(source == own and own is not None)
-        self._overwrite.set_label(f"Overwrite with {source}…")
-        self._overwrite.set_tooltip_text(
-            f"Make {group.branch} exactly {source} in every project, without merging (what is lost is "
-            "listed first; all or nothing)" if differs else f"{group.branch} is already exactly {source}")
-        self._overwrite.set_sensitive(differs and not self._busy)
+        local_names = {b.name for _label, s in members for b in s.local_branches}
+        kind = BranchKind.LOCAL if source in local_names else BranchKind.REMOTE
+        # M32: each project's ids as compared, for GroupRepo.merge_into.
+        ids = tuple((label, c.target_tip, c.tip) for label, c in comparison.per_project) if comparison else ()
+        # Always group facts, also while the dry run runs: the window never reads as
+        # a single repository in group mode.
+        facts = (group_facts(len(group.members), source, preview.previews, preview.missing, preview.problems,
+                             blocked) if preview is not None else
+                 GroupFacts(len(group.members), (),
+                            tuple(label for label, _c in comparison.per_project) if comparison else (), ()))
+        return MergeInput(
+            destination, source, kind,
+            group_view(comparison.per_project, comparison.truncated) if comparison else None,
+            group_preview(source, preview.previews) if preview is not None else None,
+            preview_error=self._preview_error if not self._previewing else None,
+            blocked="; ".join(f"{label}: {why}" for label, why in blocked.items()) or None,
+            overwrite_refused=None if own is not None and source == own else
+            f"Only the group's own remote branch{f' ({own})' if own else ''} can overwrite {group.branch} "
+            "in every project.",
+            dirty=sum(1 for _l, s in members for c in s.status.changes if c.is_tracked_change),
+            protected=into_protected(destination, config.current()["safety.protected_branches"]),
+            group=replace(facts, ids=ids),
+            on=group.branch if elsewhere else None,
+            # M33 "Then delete <source>…": the group's branch is refused by the
+            # group-mode reason, a protected one here (as Delete a branch…).
+            source_protected=source in set(config.current()["safety.protected_branches"]))
 
-    def _on_strategy(self, action: Gio.SimpleAction, value: GLib.Variant) -> None:
-        action.set_state(value)
-        self._strategy = Strategy(value.get_string())
-        self._render()
-        self._render_action()
+    def _blocked(self, members) -> dict[str, str]:
+        """Why no merge can start, per project. Into a destination the group is not
+        on (M32) your files are not touched: only an operation in progress blocks."""
+        if self._target_arg() is None:
+            return {label: reason for label, s in members if (reason := merge_blocked(s)) is not None}
+        return {label: f"a {s.operation.value} is in progress" for label, s in members
+                if s.operation is not Operation.NONE}
 
     def _on_merge_clicked(self, *_args) -> None:
-        if self._merge.get_sensitive() and self._preview is not None and self.source:
-            self._busy = True
-            self._render_action()
-            self.emit("merge-requested", self.source, self._strategy, self._preview)
+        """"Merge…": the window opens the "Merge…" window; nothing runs yet."""
+        if self._merge.get_sensitive() and self.source and not self._busy:
+            self.emit("merge-window-requested")
 
-    def _on_overwrite_clicked(self, *_args) -> None:
-        if self.source and not self._busy:
-            self._busy = True
-            self._render_action()
-            self.emit("overwrite-requested", self.source)
+    def begin_action(self) -> None:
+        """A way chosen in the "Merge…" window starts: the view waits until the window
+        calls set_busy(False) (or _run releases it)."""
+        self._busy = True
+        self._render_action()
 
     def _show_more(self) -> None:
         shown = self._comparison.common_count if self._comparison else 0  # may be more than asked (M25)
@@ -424,14 +493,14 @@ class GroupBranchesView(Gtk.Box):
 
     def _fill_panels(self) -> None:
         comparison = self._comparison
-        if comparison is None or comparison.source != self.source:
+        if comparison is None or not self._comparison_fits():
             for side in (self._left, self._right):
                 side.list.remove_all()
                 side.set_count("")
             self._context_note.set_visible(False)
             return
         shown = self._shown_projects
-        branch = self._group.branch if self._group else ""
+        branch = self.destination or ""
         shared = None if self._only.get_active() else comparison.merged("common", shown)
         left = comparison.merged("source", shown)
         right = comparison.merged("current", shown)
@@ -461,14 +530,19 @@ class GroupBranchesView(Gtk.Box):
         self._fresh_icon.set_visible(warn)
         if group is None:
             return
-        source, branch = self.source or "", group.branch
+        source, branch = self.source or "", self.destination or ""
         local_names = {b.name for _label, s in members for b in s.local_branches}
         kind = BranchKind.LOCAL if source in local_names else BranchKind.REMOTE
         self._left.set_kind(kind, "remote · source" if kind is BranchKind.REMOTE else "local · source")
-        self._right.set_kind(BranchKind.CURRENT, f"group branch · {summaries.plural(len(members), 'project')}")
-        title = next(t for s, t, _d in STRATEGIES if s is self._strategy)
-        self._sentence.set_parts(["Merge", Chip(source, kind), "→ into", Chip(branch, BranchKind.CURRENT),
-                                  f"in {summaries.plural(len(members), 'project')}", Dim(title.lower())])
+        projects = summaries.plural(len(members), "project")
+        # M32: a destination the group is not on, in the local branch color.
+        elsewhere = self._target_arg() is not None
+        target_kind = BranchKind.LOCAL if elsewhere else BranchKind.CURRENT
+        self._right.set_kind(target_kind, f"local · destination, not checked out · {projects}" if elsewhere
+                             else f"group branch · {projects}")
+        self._sentence.set_parts(["Merge", Chip(source, kind), "→ into", Chip(branch, target_kind), f"in {projects}"]
+                                 + (["· the group stays on", Chip(group.branch, BranchKind.CURRENT)]
+                                    if elsewhere and group.branch else []))
         lines = []
         where = in_projects(self._have.get(source, []), members)
         if where:
@@ -487,24 +561,20 @@ class GroupBranchesView(Gtk.Box):
         protected = config.current()["safety.protected_branches"]
         group = self._group
         deletable = deletable_names(members, group.branch, protected)
-        common = set(group_locals(members)[0])
-        key = (tuple(deletable), local_source or None, local_source in common)
+        key = (tuple(deletable), local_source or None)
         if key == self._menu_key:
             return
         self._menu_key = key
         self._delete_menu.set_menu_model(
             delete_menu(deletable, "No branch to delete (not the group's or a protected one)"))
-        self._source_menu.set_visible(bool(local_source))
-        if local_source:
+        # Only Delete is left (M32: New branch… is the band's).
+        deletable_source = bool(local_source) and local_source in deletable
+        self._source_menu.set_visible(deletable_source)
+        if deletable_source:
             source_menu = Gio.Menu()
-            if local_source in common:
-                item = Gio.MenuItem.new("New branch from here…", None)
-                item.set_action_and_target_value("win.new-branch-from", GLib.Variant("s", local_source))
-                source_menu.append_item(item)
-            if local_source in deletable:
-                item = Gio.MenuItem.new(f"Delete {local_source}…", None)
-                item.set_action_and_target_value("win.delete-branch", GLib.Variant("s", local_source))
-                source_menu.append_item(item)
+            item = Gio.MenuItem.new(f"Delete {local_source}…", None)
+            item.set_action_and_target_value("win.delete-branch", GLib.Variant("s", local_source))
+            source_menu.append_item(item)
             self._source_menu.set_menu_model(source_menu)
 
     # -- input ------------------------------------------------------------------------
@@ -516,11 +586,12 @@ class GroupBranchesView(Gtk.Box):
             self._load()
 
     def _on_current_selected(self, *_args) -> None:
-        """Choosing another branch switches every project (the window confirms and
-        runs it; the next refresh puts the dropdown back on the real branch)."""
+        """Choosing a branch on the right makes it the merge destination in every
+        project (M32, owner 2026-12-16): nothing is switched; only the band at the
+        top switches the group."""
         if self._filling or self._group is None:
             return
         index = self._current.get_selected()
         name = self._locals[index] if 0 <= index < len(self._locals) else None
-        if name and name != self._group.branch:
-            self.emit("switch-requested", name)
+        if name is not None:
+            self._choose_destination(name)

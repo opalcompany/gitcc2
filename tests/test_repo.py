@@ -384,6 +384,52 @@ def test_outgoing_files_commit_changes_and_diff(setup):
     run(scenario())
 
 
+def test_outgoing_tree_ignores_a_tag_named_like_the_remote_branch(setup):
+    """The Push page's files tree is compared with the remote branch's id from the
+    snapshot, never the short name "origin/main" (security review 2026-12-14, (a)):
+    a tag "origin/main" (git prefers it to the remote branch) on the first
+    outgoing commit would have shown that commit's file as H instead of added."""
+    commit_file(setup.alice, "a.py", "a\n", "Add a")
+    git(setup.alice, "tag", "origin/main", "HEAD")
+    commit_file(setup.alice, "b.py", "b\n", "Add b")
+
+    async def scenario():
+        repo = await open_repo(setup.alice)
+        return await repo.outgoing("main", "origin", "origin/main")
+
+    out = run(scenario())
+    assert [c.summary for c in out.commits] == ["Add b", "Add a"]
+    assert sorted((f.letter, f.path) for f in out.changes.files) == [("A", "a.py"), ("A", "b.py")]
+    assert out.changes.base == git(setup.alice, "rev-parse", "refs/remotes/origin/main").strip()
+
+
+def test_merge_checks_the_branch_and_the_work_tree_again(setup):
+    """A single-repository merge reads the status again right before running
+    (security review 2026-12-14, (d)): a switch made in a terminal after the page
+    was shown, or a file edited since the dry run, refuses it with nothing changed,
+    instead of merging into another branch or over uncommitted work."""
+    git(setup.alice, "switch", "-q", "-c", "topic")
+    commit_file(setup.alice, "topic.txt", "t\n", "Topic work")
+    git(setup.alice, "switch", "-q", "main")
+    git(setup.alice, "branch", "other", "main")
+    head = git(setup.alice, "rev-parse", "main").strip()
+
+    async def scenario():
+        repo = await open_repo(setup.alice)
+        git(setup.alice, "switch", "-q", "other")
+        with pytest.raises(ValueError, match="not main"):
+            await repo.merge("topic", Strategy.FAST_FORWARD, "main")
+        git(setup.alice, "switch", "-q", "main")
+        (setup.alice / "README.md").write_text("edited after the dry run\n")
+        with pytest.raises(ValueError, match="uncommitted changes"):
+            await repo.merge("topic", Strategy.FAST_FORWARD, "main")
+
+    run(scenario())
+    assert git(setup.alice, "rev-parse", "main").strip() == head
+    assert git(setup.alice, "rev-parse", "other").strip() == head
+    assert (setup.alice / "README.md").read_text() == "edited after the dry run\n"
+
+
 def test_outgoing_to_empty_remote_and_root_commit(tmp_path):
     """A new repository whose remote is still empty: every commit is outgoing and
     every file is new, compared against the empty tree (the root commit has no

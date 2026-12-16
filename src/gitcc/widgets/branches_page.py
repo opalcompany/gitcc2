@@ -1,18 +1,22 @@
-"""Branches page: the current branch on the right, any other branch on the left, and
-merging the left one into the current one. See CLAUDE.md §4.6 and the revised page
-(full spec §9, mockup M18, approved 2026-12-03).
+"""Branches page: the merge destination on the right (the current branch unless
+another local branch is chosen, M32), any other branch on the left, and merging the
+left one into the right one. See CLAUDE.md §4.6 and the revised page (full spec §9,
+mockup M18, approved 2026-12-03; M32, approved 2026-12-16).
 
 Layout (top to bottom):
     freshness row   "Remote branches as of the last fetch, 3 h ago" · [Fetch ▾]
                     (no automatic fetch: the user fetches)
-    two panels      source (any branch, dropdown; ⋮ on a local one: New branch from
-                    here…, Delete) → current branch (dropdown of the local branches:
-                    choosing one switches to it; New branch…); each
-                    lists its own commits first, then the common history dimmed, "Show more"
+    two panels      source (any branch, dropdown; ⋮ on a local one: Delete) →
+                    destination (dropdown of the local branches; M32, owner
+                    2026-12-16: choosing one never switches, only the band at the
+                    top does; after a switch there it is the current branch again);
+                    each lists its own commits first, then the common history dimmed, "Show more"
     options         "Only differences" (hides the common history), Explore…,
                     Delete a branch… ▾ (the local branches that can go)
-    action bar      "Merge [source] → into [current]", the dry run, the exact command,
-                    [Merge ▾] with the mode (merge commit, fast-forward only, squash)
+    action bar      "Merge [source] → into [current]", the dry run, [Merge…]: the one
+                    "Merge…" window (M31) where the user chooses how by the result
+                    (move forward, tie together, pack into one commit, overwrite
+                    with the remote branch) and sees it drawn before anything happens
 
 Merges go only from left to right (owner, 2026-12-03). The comparison is loaded while
 the page is visible, again after every refresh; the dry run (debounced) when what it
@@ -25,55 +29,50 @@ from __future__ import annotations
 
 import time
 
-from gi.repository import Adw, Gio, GLib, GObject, Gtk, Pango
+from gi.repository import Adw, Gio, GLib, GObject, Gtk
 
 from gitcc import config
 from gitcc.git.merge import (
-    STRATEGIES,
     Strategy,
     Verdict,
-    ff_hint,
     into_protected,
-    merge_args,
     merge_blocked,
     overwrite_refused,
     verdict,
 )
 from gitcc.git.models import BranchComparison, MergePreview, Operation, RepoState
 from gitcc.git.repo import COMMON_HISTORY, Repo
-from gitcc.git.runner import GitError, display_command, explain
+from gitcc.git.runner import GitError, explain
 from gitcc.widgets import background, layout, summaries
 from gitcc.widgets.branch_style import branch_dropdown
 from gitcc.widgets.branch_css import BranchKind
 from gitcc.widgets.branch_panels import NO_COMMON_HISTORY, CommitPanel, align_lists, fill_sides
-from gitcc.widgets.branch_style import STATEMENT, Chip, Dim, Sentence, set_group_tint
+from gitcc.widgets.branch_style import STATEMENT, Chip, Sentence, set_group_tint
 from gitcc.widgets.delete_menu import delete_menu, delete_menu_button
 from gitcc.widgets.dry_run_line import DryRunLine
 from gitcc.widgets.group_branches_view import GroupBranchesView
 from gitcc.widgets.in_progress_view import InProgressView
+from gitcc.widgets.merge_choice import MergeInput
+from gitcc.widgets.merge_choice import options as merge_options
 from gitcc.widgets.status_stack import StatusStack
 from gitcc.widgets.warning_line import WarningLine
 
 PREVIEW_DELAY_MS = 300
-
-_TITLES = {strategy: title for strategy, title, _d in STRATEGIES}
 
 
 class BranchesPage(Adw.Bin):
     __gtype_name__ = "GitccBranchesPage"
 
     __gsignals__ = {
-        # (source, Strategy, predicted conflicts tuple[str], incoming commits)
-        "merge-requested": (GObject.SignalFlags.RUN_FIRST, None, (str, object, object, int)),
-        "switch-requested": (GObject.SignalFlags.RUN_FIRST, None, (str,)),  # a local branch
-        "group-switch-requested": (GObject.SignalFlags.RUN_FIRST, None, (str,)),  # group mode
+        # "Merge…" (M31): the window asks merge_input() and opens the "Merge…" window.
+        "merge-window-requested": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        # The comparison, the dry run or the state changed: an open "Merge…" window
+        # reads merge_input() again.
+        "merge-facts-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
         # The explorer window (M24): ("left" / "right" / "" for none, full id or "")
         "explore-requested": (GObject.SignalFlags.RUN_FIRST, None, (str, str)),
         # Group mode (explorer step B): (side, project, full id), "" for none
         "group-explore-requested": (GObject.SignalFlags.RUN_FIRST, None, (str, str, str)),
-        "group-merge-requested": (GObject.SignalFlags.RUN_FIRST, None, (str, object, object)),
-        "group-overwrite-requested": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
-        "overwrite-requested": (GObject.SignalFlags.RUN_FIRST, None, (str,)),  # its remote branch
         "abort-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),  # Operation
         "continue-requested": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "refresh-requested": (GObject.SignalFlags.RUN_FIRST, None, ()),
@@ -86,8 +85,12 @@ class BranchesPage(Adw.Bin):
         self._sources: list[str] = []
         self._local_sources: set[str] = set()
         self._locals: list[str] = []  # the right panel's dropdown
+        # M32: the destination chosen on the right when it is not the current branch,
+        # and the current branch then (a switch from the band resets it).
+        self._target: str | None = None
+        self._target_head: str | None = None
+        self._compared_target: str | None = None  # the destination self._comparison is for
         self._wanted_source: str | None = None  # preselection requested by the window
-        self._strategy = Strategy.FAST_FORWARD
         self._only_differences: dict[str, bool] = {}  # per repository, while gitcc runs
         self._common = COMMON_HISTORY
 
@@ -114,23 +117,15 @@ class BranchesPage(Adw.Bin):
         self._stack.add_named(self._in_progress, "in-progress")
         # Group mode (M19, step 3a): the group's own view.
         self._group_view = GroupBranchesView()
-        self._group_view.connect("switch-requested", lambda _v, name: self.emit("group-switch-requested", name))
-        self._group_view.connect("merge-requested", lambda _v, source, strategy, preview:
-                                 self.emit("group-merge-requested", source, strategy, preview))
-        self._group_view.connect("overwrite-requested", lambda _v, source:
-                                 self.emit("group-overwrite-requested", source))
+        # The same "Merge…" window in group mode (2026-12-16): the view's requests
+        # pass through as the page's own; merge_input() answers for the group then.
+        self._group_view.connect("merge-window-requested", lambda *_: self.emit("merge-window-requested"))
+        self._group_view.connect("merge-facts-changed", lambda *_: self.emit("merge-facts-changed"))
         self._group_view.connect("explore-requested", lambda _v, side, project, oid:
                                  self.emit("group-explore-requested", side, project, oid))
         self._stack.add_named(self._group_view, "group")
         self._group = None
         self.set_child(self._stack)
-
-        actions = Gio.SimpleActionGroup()
-        strategy = Gio.SimpleAction.new_stateful("strategy", GLib.VariantType.new("s"),
-                                                 GLib.Variant("s", self._strategy.value))
-        strategy.connect("change-state", self._on_strategy_changed)
-        actions.add_action(strategy)
-        self.insert_action_group("branches", actions)
         self.connect("map", lambda *_: self._load())
 
     # =========================================================================
@@ -156,12 +151,13 @@ class BranchesPage(Adw.Bin):
 
         # -- panels: source → current ---------------------------------------------------
         self._source, self._source_model = branch_dropdown()
-        self._source.set_tooltip_text("Any branch, local or remote: the one to merge into the current branch")
+        self._source.set_tooltip_text("Any branch, local or remote: the one to merge into the branch on the right")
         self._source.connect("notify::selected", self._on_source_selected)
         self._left = CommitPanel(self._source, BranchKind.REMOTE, "")
 
         self._current, self._current_model = branch_dropdown(BranchKind.CURRENT)
-        self._current.set_tooltip_text("The current branch: choose another local branch to switch to it")
+        self._current.set_tooltip_text("The branch that receives the merge: the current one, or any other local "
+                                       "branch (nothing is switched; switch from the bar at the top)")
         self._current.connect("notify::selected", self._on_current_selected)
         self._right = CommitPanel(self._current, BranchKind.CURRENT, "")
         self._right.set_kind(BranchKind.CURRENT, "local · current")
@@ -170,12 +166,10 @@ class BranchesPage(Adw.Bin):
         self._left.set_on_activate(lambda commit, _p: self.emit("explore-requested", "left", commit.oid))
         self._right.set_on_activate(lambda commit, _p: self.emit("explore-requested", "right", commit.oid))
 
-        # New branch… on the right; ⋮ on a local source: New branch from here…,
-        # Delete. Remote branches have no menu: no branch from a remote branch, no
-        # remote deletion (M18). "Delete a branch…" is in the row under the panels
-        # (owner, 2026-12-09: in the current branch's header it read as deleting it).
-        self._right.add_header_widget(Gtk.Button(label="New branch…", action_name="win.new-branch",
-                                                 tooltip_text="A new branch from a local branch"))
+        # ⋮ on a local source: Delete. Remote branches have no menu: no remote
+        # deletion (M18). "Delete a branch…" is in the row under the panels (owner,
+        # 2026-12-09: in the current branch's header it read as deleting it). New
+        # branch… is the band's only (M32, owner 2026-12-16).
         self._delete_menu = delete_menu_button("Delete one of the other local branches (never the current one)")
         self._source_menu = Gtk.MenuButton(icon_name="view-more-symbolic", css_classes=["flat"],
                                            tooltip_text="Actions on this local branch", visible=False)
@@ -233,34 +227,20 @@ class BranchesPage(Adw.Bin):
         what.append(head)
         self._summary = Gtk.Label(xalign=0, wrap=True, css_classes=["caption"])
         what.append(self._summary)
-        self._hint = WarningLine()
-        what.append(self._hint)
         self._protected = WarningLine()
         what.append(self._protected)
-        self._command = Gtk.Label(xalign=0, selectable=True, ellipsize=Pango.EllipsizeMode.MIDDLE,
-                                  css_classes=["monospace", "caption"])
-        what.append(self._command)
 
         right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=layout.INNER, valign=Gtk.Align.END)
         self._reason = Gtk.Label(xalign=1, wrap=True, max_width_chars=40, css_classes=["dim-label"])
         right.append(self._reason)
-        menu = Gio.Menu()
-        for strategy, title, _description in STRATEGIES:
-            item = Gio.MenuItem.new(title, None)
-            item.set_action_and_target_value("branches.strategy", GLib.Variant("s", strategy.value))
-            menu.append_item(item)
-        self._action = Adw.SplitButton(label="Merge", menu_model=menu, halign=Gtk.Align.END,
-                                       dropdown_tooltip="How to merge")
-        self._action.add_css_class("suggested-action")
+        # M31 (owner, 2026-12-15): the four ways (Merge ▾'s modes and "Overwrite with
+        # its remote branch") are one window, where each is chosen by its result.
+        self._action = Gtk.Button(label="Merge…", halign=Gtk.Align.END, css_classes=["suggested-action"],
+                                  tooltip_text="Choose how, and see the result before anything happens: move "
+                                               "forward, tie both histories together, pack the work into one "
+                                               "commit, or take the remote branch")
         self._action.connect("clicked", self._on_action_clicked)
-        # "The remote decides" (owner, 2026-12-03): make the current branch exactly its
-        # own remote branch, without merging. Only for that pair; always confirmed.
-        self._overwrite = Gtk.Button(halign=Gtk.Align.END, visible=False, css_classes=["destructive-action"])
-        self._overwrite.connect("clicked", self._on_overwrite_clicked)
-        buttons = Gtk.Box(spacing=layout.INNER, halign=Gtk.Align.END)
-        buttons.append(self._overwrite)
-        buttons.append(self._action)
-        right.append(buttons)
+        right.append(self._action)
         bar.append(right)
         return bar
 
@@ -272,6 +252,7 @@ class BranchesPage(Adw.Bin):
         self._repo = repo
         self._state = None  # the new repository's state arrives with update()
         self._wanted_source = None
+        self._target = self._target_head = self._compared_target = None
         self._common = COMMON_HISTORY
         self._comparison = None
         self._comparison_error = None
@@ -311,14 +292,20 @@ class BranchesPage(Adw.Bin):
     def update(self, state: RepoState | None) -> None:
         """Called by the window after every refresh."""
         self._state = state
+        if (state.head.head if state else None) != self._target_head:
+            self._target = None  # switched from the band: the destination is the current branch again
         self._fill_current()
         self._fill_sources()
         self._render()
         if self.get_mapped():
             self._load()
 
-    def show_merge(self, source: str) -> None:
-        """`source` preselected (a pull that could not fast-forward)."""
+    def show_merge(self, source: str, destination: str | None = None) -> None:
+        """`source` preselected (a pull that could not fast-forward), into the
+        current branch (M32: a destination chosen before is dropped), or into the
+        local branch `destination` (M34: merging back after a pack)."""
+        self._choose_destination(destination)
+        self._fill_current()
         self._wanted_source = source
         if source in self._sources and source != self.source:
             self._select_source(source)
@@ -365,7 +352,7 @@ class BranchesPage(Adw.Bin):
     # =========================================================================
 
     def _fill_current(self) -> None:
-        """The right panel: every local branch; the current one selected."""
+        """The right panel: every local branch; the destination selected."""
         state = self._state
         names = [b.name for b in state.local_branches] if state else []
         head = state.head.head if state else None
@@ -376,17 +363,40 @@ class BranchesPage(Adw.Bin):
             if names != self._locals:
                 self._locals = names
                 self._current_model.splice(0, self._current_model.get_n_items(), names)
-            if head in names:
-                self._current.set_selected(names.index(head))
+            destination = self.destination
+            if destination in names:
+                self._current.set_selected(names.index(destination))
         finally:
             self._filling = False
+
+    @property
+    def destination(self) -> str | None:
+        """The branch that receives the merge (M32): the one chosen on the right if
+        it still exists, else the current branch (None when detached)."""
+        head = self._state.head.head if self._state else None
+        if self._target is not None and self._target in self._locals and self._target != head:
+            return self._target
+        return head
+
+    def _target_arg(self) -> str | None:
+        """The destination for Repo.compare / merge_preview: None for the current
+        branch (HEAD), else the local branch's name."""
+        head = self._state.head.head if self._state else None
+        destination = self.destination
+        return None if destination == head else destination
+
+    def _comparison_fits(self) -> bool:
+        """The comparison shown is for the source and the destination selected now."""
+        c = self._comparison
+        return c is not None and c.source == self.source and self._compared_target == self._target_arg()
 
     def _fill_sources(self) -> None:
         state = self._state
         local: list[str] = []
         sources: list[str] = []
         if state is not None:
-            local = [b.name for b in state.local_branches if b.name != state.head.head]
+            destination = self.destination
+            local = [b.name for b in state.local_branches if b.name != destination]
             sources = local + [b.name for b in state.remote_branches]
         self._local_sources = set(local)
         current = self.source
@@ -428,6 +438,50 @@ class BranchesPage(Adw.Bin):
         """The same in group mode (explorer step B)."""
         return self._group_view.explore_source()
 
+    @property
+    def group_destination(self) -> str | None:
+        """Group mode: the merge destination of every project (M32)."""
+        return self._group_view.destination
+
+    def merge_input(self) -> MergeInput | None:
+        """What the "Merge…" window shows (M31): the comparison and the dry run of the
+        source selected now, never of a previous one (None while loading or running).
+        None without a current branch. In group mode, the group's (GroupBranchesView)."""
+        if self._group is not None:
+            return self._group_view.merge_input()
+        state, source, current = self._state, self.source, self.destination
+        if state is None or source is None or current is None:
+            return None
+        kind = self._source_kind()
+        comparison = self._comparison if self._comparison_fits() else None
+        fresh = self._merge_current() and not self._preview_running
+        refused = (overwrite_refused(state, source, [r.name for r in state.remotes])
+                   if kind is BranchKind.REMOTE else
+                   f"Only a remote branch can overwrite {current}: choose its remote branch on the left.")
+        elsewhere = self._target_arg() is not None
+        if elsewhere:
+            # M32: your files are not touched, so uncommitted changes do not matter;
+            # an operation in progress still does (a rebase may be rewriting it).
+            blocked = (f"A {state.operation.value} is in progress: finish or abort it first."
+                       if state.operation is not Operation.NONE else None)
+        else:
+            blocked = merge_blocked(state)
+        return MergeInput(
+            current, source, kind, comparison,
+            self._merge_preview if fresh else None,
+            preview_error=self._merge_error if fresh else None,
+            blocked=blocked,
+            overwrite_refused=refused,
+            # Also when merging elsewhere (only the overwrite, refused there, and the
+            # "Then switch and delete" tick read it: switching would carry them).
+            dirty=sum(1 for c in state.status.changes if c.is_tracked_change),
+            compare_ref=state.compare_ref,
+            protected=into_protected(current, config.current()["safety.protected_branches"]),
+            on=(state.head.head or "a detached HEAD") if elsewhere else None,
+            target_oid=(comparison.target_tip or None) if comparison is not None else None,
+            # M33 "Then delete <source>…" (the Delete dialog checks everything again).
+            source_protected=source in set(config.current()["safety.protected_branches"]))
+
     def _source_kind(self) -> BranchKind:
         return BranchKind.LOCAL if self.source in self._local_sources else BranchKind.REMOTE
 
@@ -446,7 +500,8 @@ class BranchesPage(Adw.Bin):
             return
         self._comparing = True
         GLib.timeout_add(PREVIEW_DELAY_MS, self._show_comparing, self._compare_token)
-        background.start(self._load_comparison(self._repo, self._compare_token, source, self._common))
+        background.start(self._load_comparison(self._repo, self._compare_token, source, self._common,
+                                               self._target_arg()))
 
     def _show_comparing(self, token: int) -> bool:
         """Comparing takes more than 300 ms (F7): say so."""
@@ -454,17 +509,18 @@ class BranchesPage(Adw.Bin):
             self._status.set_label("Comparing…")
         return GLib.SOURCE_REMOVE
 
-    async def _load_comparison(self, repo: Repo, token: int, source: str, common: int) -> None:
+    async def _load_comparison(self, repo: Repo, token: int, source: str, common: int,
+                               target: str | None) -> None:
         try:
-            comparison, error = await repo.compare(source, common), None
+            comparison, error = await repo.compare(source, common, target=target), None
         except (GitError, ValueError) as exc:
             comparison, error = None, explain(exc)
         if token != self._compare_token:
             return  # the source changed meanwhile, or a newer refresh is loading
         self._comparing = False
         self._comparison_error = error
-        if comparison != self._comparison:
-            self._comparison = comparison
+        if comparison != self._comparison or target != self._compared_target:
+            self._comparison, self._compared_target = comparison, target
             self._fill_panels()
         self._render()
         self._maybe_preview()
@@ -477,7 +533,7 @@ class BranchesPage(Adw.Bin):
                 side.list.remove_all()
                 side.set_count("")
             return
-        current = state.head.head if state else None
+        current = self.destination if state else None
         shared = None if self._only.get_active() else comparison.common
         more = "more than " if comparison.truncated else ""
         fill_sides(self._left, self._right, comparison.source_commits, comparison.current_commits, shared,
@@ -502,10 +558,12 @@ class BranchesPage(Adw.Bin):
     # =========================================================================
 
     def _merge_key_now(self) -> tuple | None:
+        """What the dry run depends on: (current commit, destination or None,
+        destination's commit, source, source's commit)."""
         state, comparison = self._state, self._comparison
-        if state is None or comparison is None or comparison.source != self.source:
+        if state is None or not self._comparison_fits():
             return None
-        return (state.head.oid, comparison.source, comparison.tip)
+        return (state.head.oid, self._compared_target, comparison.target_tip, comparison.source, comparison.tip)
 
     def _merge_current(self) -> bool:
         return self._merge_key is not None and self._merge_key == self._merge_key_now()
@@ -538,7 +596,7 @@ class BranchesPage(Adw.Bin):
 
     async def _load_preview(self, repo: Repo, key: tuple, token: int) -> None:
         try:
-            preview, error = await repo.merge_preview(key[1]), None
+            preview, error = await repo.merge_preview(key[3], key[1]), None
         except (GitError, ValueError) as exc:
             preview, error = None, explain(exc)
         if token != self._preview_token:
@@ -568,18 +626,24 @@ class BranchesPage(Adw.Bin):
             return
         self._stack.set_visible_child_name("body")
 
-        current, source = state.head.head or "", self.source or ""
+        current, source = self.destination or "", self.source or ""
         kind = self._source_kind()
-        self._render_menus(current, source if kind is BranchKind.LOCAL else None)
+        self._render_menus(state.head.head or "", source if kind is BranchKind.LOCAL else None)
         self._left.set_kind(kind, "local · source" if kind is BranchKind.LOCAL else "remote · source")
+        # M32: the destination in the current branch's color only when it is the current one.
+        target_kind = BranchKind.LOCAL if self._target_arg() is not None else BranchKind.CURRENT
+        self._right.set_kind(target_kind, "local · destination, not checked out"
+                             if target_kind is BranchKind.LOCAL else "local · current")
         self._status.set_label(self._comparison_error or "")
-        self._sentence.set_parts(["Merge", Chip(source, kind), "→ into", Chip(current, BranchKind.CURRENT),
-                                  Dim(_TITLES[self._strategy].lower())])
+        self._sentence.set_parts(["Merge", Chip(source, kind), "→ into", Chip(current, target_kind)]
+                                 + (["· you stay on", Chip(state.head.head, BranchKind.CURRENT)]
+                                    if target_kind is BranchKind.LOCAL and state.head.head else []))
 
-        self._command.set_label(display_command(["git", *merge_args(source, self._strategy)]) if source else "")
         fresh = self._merge_current()
         preview = self._merge_preview if fresh else None
-        result = verdict(preview, self._strategy) if preview else None
+        # The badge reads the dry run as the simplest merge would (the window then
+        # says what each way does).
+        result = verdict(preview, Strategy.FAST_FORWARD) if preview else None
         self._set_badge(result, self._merge_error if fresh else None)
         if preview is not None and self._comparison is not None and self._comparison.changes is not None:
             files = len({f.path for f in self._comparison.changes.files} | set(preview.conflicts))
@@ -589,42 +653,22 @@ class BranchesPage(Adw.Bin):
             self._summary.set_label("")
         self._summary.set_visible(bool(self._summary.get_label()))
 
-        self._hint.set_text(ff_hint(preview, self._strategy))
-
-        # Overwrite: only with the current branch's own remote branch; usable when it
-        # would change something (own commits, missing commits, or local edits).
-        comparison = self._comparison
-        dirty = any(c.is_tracked_change for c in state.status.changes)
-        differs = dirty or (comparison is not None and comparison.source == source
-                            and bool(comparison.current_commits or comparison.source_commits))
-        refused = overwrite_refused(state, source, [r.name for r in state.remotes]) \
-            if kind is BranchKind.REMOTE else "a local branch"
-        # Always in sight with the branch's own remote branch on the left (owner,
-        # 2026-12-03: a hidden button cannot be found); off when there is nothing to do.
-        self._overwrite.set_label(f"Overwrite with {source}…")
-        self._overwrite.set_tooltip_text(
-            f"Make {current} exactly {source}, without merging: its own commits and uncommitted "
-            "changes are thrown away (listed before anything happens)" if differs
-            else f"{current} is already exactly {source}: nothing to overwrite")
-        self._overwrite.set_visible(refused is None)
-        self._overwrite.set_sensitive(differs and not self._busy)
-
         protected = into_protected(current, config.current()["safety.protected_branches"])
-        self._protected.set_text(f"{current} is a protected branch: you will be asked to confirm."
-                                 if protected else None)
+        self._protected.set_text(summaries.protected_note(current) if protected else None)
 
-        reason = merge_blocked(state)
+        # "Merge…" opens the window while any of its ways is possible (also only the
+        # overwrite, e.g. with uncommitted changes); otherwise the reason, once.
+        facts = self.merge_input()
+        opts = merge_options(facts) if facts is not None else ()
+        possible = any(o.possible for o in opts)
+        reason = None if possible or not opts else (facts.blocked or opts[0].why_not)
+        if self._preview_running or self._comparing:
+            reason = None  # the dry run or the comparison is still on its way
         self._reason.set_label(reason or "")
         self._reason.set_visible(reason is not None)
-        can_run = (reason is None and result is not None and result.can_run
-                   and not self._preview_running and not self._busy)
-        risky = bool(result and result.risky)
-        self._action.set_label("Merge anyway…" if risky else ("Merge…" if protected else "Merge"))
-        for css in ("suggested-action", "destructive-action"):
-            self._action.remove_css_class(css)
-        self._action.add_css_class("destructive-action" if risky else "suggested-action")
-        self._action.set_sensitive(can_run)
+        self._action.set_sensitive(possible and not self._busy)
         self._again.set_sensitive(not self._preview_running and source != "")
+        self.emit("merge-facts-changed")
 
     def _render_group(self) -> None:
         """Group mode: the group's view, unless a project has an operation in
@@ -651,16 +695,15 @@ class BranchesPage(Adw.Bin):
         self._delete_menu.set_menu_model(
             delete_menu(deletable, "No branch to delete (not the current or a protected one)"))
 
-        self._source_menu.set_visible(local_source is not None)
-        if local_source is not None:
+        # Only Delete is left (M32: New branch… is the band's): no menu where it cannot
+        # go (protected, or the current branch, now a possible source).
+        deletable_source = local_source is not None and local_source in deletable
+        self._source_menu.set_visible(deletable_source)
+        if deletable_source:
             source_menu = Gio.Menu()
-            item = Gio.MenuItem.new("New branch from here…", None)
-            item.set_action_and_target_value("win.new-branch-from", GLib.Variant("s", local_source))
+            item = Gio.MenuItem.new(f"Delete {local_source}…", None)
+            item.set_action_and_target_value("win.delete-branch", GLib.Variant("s", local_source))
             source_menu.append_item(item)
-            if local_source not in protected:
-                item = Gio.MenuItem.new(f"Delete {local_source}…", None)
-                item.set_action_and_target_value("win.delete-branch", GLib.Variant("s", local_source))
-                source_menu.append_item(item)
             self._source_menu.set_menu_model(source_menu)
 
     def _render_freshness(self) -> None:
@@ -699,15 +742,30 @@ class BranchesPage(Adw.Bin):
         self._common = COMMON_HISTORY
 
     def _on_current_selected(self, *_args) -> None:
-        """Choosing another local branch on the right switches to it (the checkout
-        command, owner 2026-12-03); git's refusal is shown by the window, and the next
-        refresh puts the dropdown back on the real current branch."""
+        """Choosing a local branch on the right makes it the merge destination (M32,
+        owner 2026-12-16): nothing is switched, your files stay; only the band at the
+        top switches. The comparison and the dry run are made again for it."""
         if self._filling or self._state is None:
             return
         index = self._current.get_selected()
         name = self._locals[index] if 0 <= index < len(self._locals) else None
-        if name and name != self._state.head.head:
-            self.emit("switch-requested", name)
+        if name is not None:
+            self._choose_destination(name)
+
+    def _choose_destination(self, name: str | None) -> None:
+        """`name` becomes the destination (None: the current branch); what was
+        compared for the previous one is dropped."""
+        head = self._state.head.head if self._state else None
+        if (name or head) == self.destination:
+            return
+        self._target, self._target_head = (None if name == head else name), head
+        self._comparison, self._compared_target, self._comparison_error = None, None, None
+        self._merge_preview = self._merge_key = self._merge_error = None
+        self._common = COMMON_HISTORY
+        self._fill_sources()
+        self._fill_panels()
+        self._render()
+        self._load()
 
     def _on_only_toggled(self, button: Gtk.CheckButton) -> None:
         if self._filling:
@@ -716,21 +774,18 @@ class BranchesPage(Adw.Bin):
             self._only_differences[str(self._repo.root)] = button.get_active()
         self._fill_panels()
 
-    def _on_strategy_changed(self, action: Gio.SimpleAction, value: GLib.Variant) -> None:
-        action.set_state(value)
-        self._strategy = Strategy(value.get_string())
-        self._render()
-
-    def _on_overwrite_clicked(self, *_args) -> None:
-        if self.source is not None and not self._busy:
-            self._busy = True  # until the window calls set_busy(False)
-            self._render()
-            self.emit("overwrite-requested", self.source)
-
     def _on_action_clicked(self, *_args) -> None:
-        preview = self._merge_preview
-        if not self._action.get_sensitive() or self.source is None or preview is None:
+        """"Merge…": the window opens the "Merge…" window (nothing runs yet; the page
+        turns busy only when a way is chosen there, MainWindow._on_merge_chosen)."""
+        if self._action.get_sensitive() and self.source is not None and not self._busy:
+            self.emit("merge-window-requested")
+
+    def begin_action(self) -> None:
+        """A way chosen in the "Merge…" window starts: the page waits, like after its
+        own clicks, until the window calls set_busy(False) (or _run releases it). In
+        group mode the group's view waits (set_group_busy releases it)."""
+        if self._group is not None:
+            self._group_view.begin_action()
             return
         self._busy = True  # until the window calls set_busy(False)
         self._render()
-        self.emit("merge-requested", preview.source, self._strategy, preview.conflicts, len(preview.commits))

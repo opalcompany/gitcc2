@@ -1,23 +1,27 @@
-"""Commit page: changes tree, diff pane, commit box. See CLAUDE.md §4.4.
+"""Workspace page (M27, full spec §9 "M27 Workspace", approved 2026-12-13/14): the
+Commit and Files pages joined. See CLAUDE.md §4.4.
 
-Left, top to bottom: filters (full spec §9 "Commit page filters", M20): by name and
-by kind (Staged · Not staged · Untracked · Ignored · Unchanged, each with its color and
-symbol; every file is in one kind, so with all on nothing is invisible); the changes
-tree (rows colored by kind; checkbox =
-staged state; always folders; Expand all / Collapse all); "Will be committed" (every
-staged file, never filtered, a tree too; unticking unstages); the commit message box.
-Right: diff of the selected file or folder, reloaded after every refresh (the diff
-view ignores identical content, so this never flickers).
+Left, top to bottom: filters (full spec §9 "Commit page filters", M20, and "All
+files", M27 W1): by name and by kind (each with its color and symbol; every file is
+in one kind, so with all on nothing is invisible; Deleted earlier too); the tree
+(rows colored by kind; checkbox = staged state; always folders; Expand all /
+Collapse all); "Will be committed" (every staged file, never filtered, a tree too;
+unticking unstages); the commit message box.
+Right: the file panel (file_panel.py): Changes (the diff of the selected file or
+folder, reloaded after every refresh; the diff view ignores identical content, so
+this never flickers) · Content · Versions · History, with Use this version and
+Open commit.
 
 With a filter hiding changes, a folder stands for the files shown: staging,
 unstaging and its diff take only those. Filters are not remembered between runs.
 
-Row context menu: Stage, Unstage, Discard changes…, Ignore…, Show in the Files page,
-Open in Files, Copy path; on an ignored file: Stage anyway…, Open the rule's file.
+Row context menu: Stage, Unstage, Discard changes…, Ignore…, Show history, Open in
+Files, Copy path; on an ignored file: Stage anyway…, Open the rule's file.
 
 Group mode (full spec §9, mockup M16): the repository is a `GroupRepo`; each project
 is a top-level folder of the tree, the header and the totals speak per project, and
-the button commits in every project with staged files.
+the button commits in every project with staged files; a file's tabs run in its
+project's own Repo (FilePanel._target).
 """
 
 from __future__ import annotations
@@ -34,24 +38,25 @@ from gitcc.git.repo import Repo
 from gitcc.git.runner import GitError, explain
 from gitcc.git.sensitive import is_folder_pathspec
 from gitcc.widgets import background, layout, summaries
-from gitcc.widgets.branch_css import BranchKind
-from gitcc.widgets.branch_style import STATEMENT, Chip, Dim, Sentence, panel, set_group_tint
+from gitcc.widgets.branch_style import panel
 from gitcc.widgets.change_tree import CheckState, TreeItem, build_tree, diff_paths, files_under
 from gitcc.widgets.change_tree_view import ChangeTreeView
-from gitcc.widgets.commit_filter import Filter
-from gitcc.widgets.diff_view import DiffView
+from gitcc.widgets.commit_filter import BOXES, DELETED_BOX, Filter, name_matches
+from gitcc.widgets.file_panel import FilePanel
+from gitcc.widgets.file_tabs import HISTORY
 from gitcc.widgets.filter_bar import FilterBar, filter_section
 from gitcc.widgets.kind_files import KindFiles
 from gitcc.widgets.status_stack import LOADING_DELAY_MS  # a spinner only when reading takes longer (F7)
 from gitcc.widgets.type_pills import fill_type_pills, type_pills_box
-from gitcc.widgets.warning_line import WarningLine
 
 SUMMARY_WARNING = 72  # customary maximum length of the first line
+BOXES_HERE = (*BOXES, DELETED_BOX)  # every kind of file, Deleted earlier too (M27)
 
 # Context menu entries per kind of row (ChangeTreeView menu_enabled).
-_FOR_CHANGES = {"stage", "unstage", "discard", "ignore", "files", "open", "copy"}
+_FOR_CHANGES = {"stage", "unstage", "discard", "ignore", "history", "open", "copy"}
 _FOR_IGNORED = {"stage-anyway", "open-rule", "open", "copy"}
-_FOR_UNCHANGED = {"ignore", "files", "open", "copy"}
+_FOR_UNCHANGED = {"ignore", "history", "open", "copy"}
+_FOR_DELETED = {"history", "copy"}  # deleted earlier: nothing on disk to open
 
 
 def _inside(path: str, folder: str) -> bool:
@@ -67,8 +72,8 @@ _BLOCKING_OPERATIONS = {
 }
 
 
-class CommitPage(Adw.Bin):
-    __gtype_name__ = "GitccCommitPage"
+class WorkspacePage(Adw.Bin):
+    __gtype_name__ = "GitccWorkspacePage"
 
     __gsignals__ = {
         "stage-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),  # list[str]
@@ -76,8 +81,10 @@ class CommitPage(Adw.Bin):
         "commit-requested": (GObject.SignalFlags.RUN_FIRST, None, (str, bool)),  # message, amend
         "ignore-requested": (GObject.SignalFlags.RUN_FIRST, None, (str, bool)),  # path, is folder
         "discard-requested": (GObject.SignalFlags.RUN_FIRST, None, (str, bool)),
-        "show-in-files-requested": (GObject.SignalFlags.RUN_FIRST, None, (str,)),  # path: the Files page (M26)
         "stage-ignored-requested": (GObject.SignalFlags.RUN_FIRST, None, (str, str)),  # path, its rule
+        # (path, source, its name): "Use this version…" of the file panel (the window
+        # asks and runs it)
+        "use-version-requested": (GObject.SignalFlags.RUN_FIRST, None, (str, str, str)),
         "toast": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
     }
 
@@ -89,15 +96,16 @@ class CommitPage(Adw.Bin):
         self._changes: list = []  # entries currently shown in the tree (filtered)
         self._status_changes: list[FileChange] = []  # every change of the status
         self._filter = Filter()
-        self._projects: set[str] | None = None  # group mode: the pills' project filter
+        self._projects: set[str] | None = None  # group mode: the window's project filter
         self._extra = KindFiles(self._render_trees, lambda text: self.emit("toast", text))
         self._selected: TreeItem | None = None
         self._selected_staged = False  # the selection is in "Will be committed"
+        self._reveal: str | None = None  # "Show in Workspace": selected once the tree has it
         self._diff_token = 0
         self._amend_message: str | None = None  # message loaded by "Amend"
         self._busy = False  # a commit is running
 
-        # -- left: filters, changes tree, "Will be committed" -------------------------
+        # -- left: filters, the tree, "Will be committed" -----------------------------
         left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         header = Gtk.Box(spacing=6, margin_start=layout.GAP, margin_end=layout.INNER,
                          margin_top=layout.INNER, margin_bottom=layout.INNER)
@@ -108,13 +116,13 @@ class CommitPage(Adw.Bin):
             ("Stage", "stage"), ("Unstage", "unstage"), None,
             ("Discard changes…", "discard"), ("Ignore…", "ignore"), None,
             ("Stage anyway…", "stage-anyway"), ("Open the rule's file", "open-rule"), None,
-            ("Show in the Files page", "files"), ("Open in Files", "open"), ("Copy path", "copy"),
+            ("Show history", "history"), ("Open in Files", "open"), ("Copy path", "copy"),
         ], menu_enabled=self._menu_enabled, kind_colors=True)
         for button in self._tree.expand_buttons():
             header.append(button)
         left.append(header)
         # The Filters section spans both panels, above them (owner, 2026-12-08).
-        self._filter_bar = FilterBar(Filter())
+        self._filter_bar = FilterBar(Filter(), BOXES_HERE)
         self._filter_bar.connect("changed", self._on_filter_changed)
 
         self._tree.connect("stage-requested", lambda _t, p: self.emit("stage-requested", p))
@@ -141,38 +149,30 @@ class CommitPage(Adw.Bin):
         actions.add_action(clear)
         self.insert_action_group("commit", actions)
 
-        # -- right: diff pane -----------------------------------------------------------
-        self._diff = DiffView()
+        # -- right: the file panel (Changes · Content · Versions · History) -------------
+        self._panel = FilePanel(changes=True)
+        self._panel.connect("toast", lambda _p, text: self.emit("toast", text))
+        self._panel.connect("use-version-requested",
+                            lambda _p, path, source, where: self.emit("use-version-requested", path, source, where))
+        self._diff = self._panel.diff
 
         self._paned = paned = Gtk.Paned(
             start_child=panel(left, start=0, end=layout.INNER),
-            end_child=panel(self._diff, start=layout.INNER, end=0),
+            end_child=panel(self._panel, start=layout.INNER, end=0),
             position=420,
             shrink_start_child=False,
             shrink_end_child=False,
             margin_start=layout.PAGE_MARGIN, margin_end=layout.PAGE_MARGIN,
             margin_bottom=layout.INNER, vexpand=True,
         )
-        # Header (M1): "Committing to [branch chip]   6 changed · 2 staged", then the
-        # totals by status (CLAUDE.md §4.4, §4.11, F28).
-        # In the open repository's group color (set_group), like its sidebar section.
-        header_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2,
-                             margin_start=layout.PAGE_MARGIN, margin_end=layout.PAGE_MARGIN,
-                             margin_top=layout.GAP, margin_bottom=layout.INNER,
-                             css_classes=[STATEMENT])
-        self._heading = Sentence()
-        header_box.append(self._heading)
-        # Wraps: in group mode one item per project, wrapping only between projects
-        # (one line of 20 projects made the window wider than the screen, 2026-12-08).
-        self._totals = Gtk.Label(xalign=0, wrap=True, css_classes=["dim-label"])
-        header_box.append(self._totals)
-        # Detached HEAD (M4): the commit will not be on any branch.
-        self._detached = WarningLine(caption=False)
-        header_box.append(self._detached)
-        self._header_box = header_box
+        # No header of its own (owner, 2026-12-15): "Committing to [branch] 6 changed ·
+        # 2 staged" repeated the context band's sentence; the counts are in the
+        # tree's and "Will be committed"'s titles and the Filters grid, per project
+        # on the tree's root rows, a detached HEAD in its banner.
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        page.append(header_box)
-        page.append(filter_section(self._filter_bar))
+        filters = filter_section(self._filter_bar)
+        filters.set_margin_top(layout.GAP)
+        page.append(filters)
         page.append(paned)
         self.set_child(page)
         self._loading_timer = 0
@@ -302,8 +302,10 @@ class CommitPage(Adw.Bin):
         self._extra.set_repo(repo)  # read again for this repository (update)
         self._tree.reset()
         self._staged_tree.reset()
+        self._selected = None
+        self._reveal = None
         self._amend.set_active(False)
-        self._diff.show_message("No file selected", "Select a file or folder to see its changes.")
+        self._panel.set_repo(repo)
         # Until its first refresh, a spinner after 300 ms instead of an empty list (F7).
         self._stop_loading_timer()
         if repo is not None:
@@ -324,19 +326,39 @@ class CommitPage(Adw.Bin):
         self._stop_loading_timer()
         self._state = state
         self._status_changes = [] if state is None else [c for c in state.status.changes if c.kind != "ignored"]
+        self._panel.set_status(self._status_changes)
         self._render_trees()
         self._update_heading()
         self._update_commit_box()
         self._load_diff()
+        self._panel.reload()
         self._extra.load(self._filter.kinds)  # they change with every refresh too
 
     def set_projects_shown(self, shown: set[str] | None) -> None:
-        """Group mode: the projects the pills of the context band show (owner,
-        2026-12-08), None for all. Only the tree, its counts and what ticking a
+        """Group mode: the projects the window's filter shows (owner, 2026-12-08;
+        the sidebar's rows since M28), None for all. Only the tree, its counts and what ticking a
         folder takes; "Will be committed" and the header always tell everything."""
         self._projects = shown
         self._render_trees()
         self._load_diff()
+
+    def reveal(self, path: str) -> None:
+        """"Show in Workspace" (Push pages) and "Show history": select `path` in the
+        tree, its folders opened, with its History tab. A file the filters hide makes
+        them wider ("All files" on, which gives the ticks back when turned off; the
+        name filter cleared if it hides the file); then it is selected once the tree
+        has it (unchanged, ignored and deleted files are read in the background)."""
+        self._reveal = path
+        self._panel.set_tab(HISTORY)
+        if not self._try_reveal():
+            self._filter_bar.show_everything(clear_text=not name_matches(path, *self._filter.patterns))
+
+    def _try_reveal(self) -> bool:
+        """Select the file waiting to be revealed, if the tree has it; True when
+        nothing waits any more."""
+        if self._reveal is not None and self._tree.select_path(self._reveal):
+            self._reveal = None
+        return self._reveal is None
 
     def _in_projects(self, path: str) -> bool:
         # Group paths start with the project's label, which never contains "/".
@@ -357,8 +379,8 @@ class CommitPage(Adw.Bin):
                       if self._in_projects(c.path)]
         self._changes = [c for c in everything if f.shows(c)]
 
-        # Counts among the files the name filter lets through; Ignored and Unchanged
-        # only once read (they are read while their toggle is on).
+        # Counts among the files the name filter lets through; Ignored, Unchanged and
+        # Deleted earlier only once read (they are read while their box is ticked).
         note = (" — ticking a folder takes only the files shown"  # audit, usability
                 if self._hides_changes() else None)
         self._filter_bar.show_counts(everything, self._extra.read, len(self._changes), note)
@@ -399,12 +421,14 @@ class CommitPage(Adw.Bin):
         self._staged_tree.set_tree(build_tree(staged))
         fill_type_pills(self._staged_types, staged, self._staged_tree,
                         reveal=lambda: self._staged_toggle.set_active(True))
+        self._try_reveal()
 
     # -- filters ----------------------------------------------------------------------
 
     def _on_filter_changed(self, *_args) -> None:
         """The filter bar changed: a kind turned off is read again next time it is on
-        (it may have changed); Ignored or Unchanged turned on are read now."""
+        (it may have changed); Ignored, Unchanged or Deleted earlier turned on are
+        read now."""
         old, new = self._filter, self._filter_bar.filter
         self._extra.forget(old.kinds - new.kinds)
         self._filter = new
@@ -437,54 +461,20 @@ class CommitPage(Adw.Bin):
             self.emit("unstage-requested", sorted(set(explicit)))
 
     def _update_heading(self) -> None:
-        state = self._state
-        self._header_box.set_visible(state is not None)
-        if state is None:
-            return
-        # Never filtered (M20): the header tells the whole truth, the filter line
-        # says how much of it the tree shows.
-        changes = self._status_changes
+        """The tree's title: every change, never filtered (M20; the Filters line says
+        how much of it the tree shows), the totals by status in its tooltip. The
+        page's header went (owner, 2026-12-15): the band says the branch."""
+        changes = self._status_changes if self._state is not None else ()
         n = len(changes)
-        staged = sum(1 for c in changes if c.has_staged)
-        counts = Dim(f"{n} changed · {staged} staged" if n else "no changes")
         self._tree_title.set_label(f"Changes · {n}" if n else "Changes")
-        group = self._group
-        if group is not None:
-            # M16: the group's branch, counts per project (never summed).
-            by_project = per_project(changes, group.labels)
-            staged_in = summaries.staged_projects(by_project)
-            if n:
-                counts = Dim(f"{n} changed · {staged} staged"
-                             + (f" in {summaries.plural(len(staged_in), 'project')}" if staged else ""))
-            if state.head.head:
-                self._heading.set_parts(["Committing to", Chip(state.head.head, BranchKind.CURRENT),
-                                         f"in {len(group.labels)} projects", counts])
-            else:
-                self._heading.set_parts([f"{group.name}: not every project is on",
-                                         Chip(group.branch, BranchKind.CURRENT), counts])
-            self._detached.set_text(None)
-            self._totals.set_label(summaries.group_totals_line(by_project))
-            self._totals.set_visible(True)
-            return
-        if state.head.detached:
-            self._heading.set_parts([f"Committing on a detached HEAD at {(state.head.oid or '')[:7]}", counts])
-        else:
-            self._heading.set_parts(["Committing to", Chip(state.head.head, BranchKind.CURRENT), counts])
-        self._detached.set_text("The commit will not be on any branch." if state.head.detached else None)
-        totals = summaries.status_totals(changes)
-        self._totals.set_label(totals)
-        self._totals.set_visible(bool(totals))
-
-    def set_group(self, group_color: str | None) -> None:
-        """Palette name of the open repository's group, or None."""
-        set_group_tint(self._header_box, group_color)
+        self._tree_title.set_tooltip_text(summaries.status_totals(changes) or None)
 
     def set_narrow(self, narrow: bool) -> None:
-        """Narrow window (M3): the diff goes below the tree and the message."""
+        """Narrow window (M3): the file panel goes below the tree and the message."""
         self._paned.set_orientation(Gtk.Orientation.VERTICAL if narrow else Gtk.Orientation.HORIZONTAL)
 
     def focus_default(self) -> None:
-        """Initial focus (F18): the changes tree."""
+        """Initial focus (F18): the tree."""
         self._tree.focus_list()
 
     def focus_message(self) -> None:
@@ -513,12 +503,13 @@ class CommitPage(Adw.Bin):
 
     @staticmethod
     def _menu_enabled(item: TreeItem, name: str) -> bool:
-        """Which entries apply to a row: ignored and unchanged files cannot be
-        staged or discarded; only an ignored file can be staged anyway."""
+        """Which entries apply to a row: ignored, unchanged and deleted files cannot
+        be staged or discarded; only an ignored file can be staged anyway; a folder
+        and a file never committed have no history."""
         if item.is_folder:
             if name in ("stage", "unstage"):
                 return item.check_state is not CheckState.NONE
-            return name in _FOR_CHANGES
+            return name in _FOR_CHANGES - {"history"}
         kind = item.change.kind if item.change else ""
         if kind == "ignored":
             if name == "stage-anyway":
@@ -528,8 +519,12 @@ class CommitPage(Adw.Bin):
             return name in _FOR_IGNORED
         if kind == "unchanged":
             return name in _FOR_UNCHANGED
-        if kind == "untracked" and item.path.endswith("/"):
-            return name in ("ignore", "open", "copy")  # a nested repository: never staged (M6)
+        if kind == "removed":
+            return name in _FOR_DELETED
+        if kind == "untracked":
+            if item.path.endswith("/"):
+                return name in ("ignore", "open", "copy")  # a nested repository: never staged (M6)
+            return name in _FOR_CHANGES - {"history"}
         return name in _FOR_CHANGES
 
     def _on_row_action(self, _tree, action: str, item: TreeItem) -> None:
@@ -543,8 +538,8 @@ class CommitPage(Adw.Bin):
             system.open_path(self.get_root(), Path(item.change.source), lambda msg: self.emit("toast", msg))
         elif action in ("ignore", "discard"):
             self.emit(f"{action}-requested", item.path, item.is_folder)
-        elif action == "files":
-            self.emit("show-in-files-requested", item.path)
+        elif action == "history":
+            self.reveal(item.path)
         elif action in ("open", "copy") and self._repo is not None:
             path = self._repo.resolve(item.path)
             if action == "copy":
@@ -673,12 +668,13 @@ class CommitPage(Adw.Bin):
             self._amend_message = message
             self._message.get_buffer().set_text(message)
 
-    # -- diff pane ----------------------------------------------------------------
+    # -- the file panel: Changes ------------------------------------------------------
 
     def _on_selection_changed(self, tree, item: TreeItem | None) -> None:
         self._selected = item
         self._selected_staged = tree is self._staged_tree  # its folders are never filtered
         self._diff.scroll_to_top()
+        self._panel.select(item)
         self._load_diff()
 
     def _load_diff(self) -> None:
@@ -688,11 +684,13 @@ class CommitPage(Adw.Bin):
             self._diff.show_message("No file selected", "Select a file or folder to see its changes.")
             return
         change = item.change
-        if change is not None and change.kind in ("ignored", "unchanged"):
-            title = "Ignored file" if change.kind == "ignored" else "No changes"
+        if change is not None and change.kind in ("ignored", "unchanged", "removed"):
+            title = {"ignored": "Ignored file", "unchanged": "No changes", "removed": "Deleted earlier"}[change.kind]
             hint = ("\n\nTo stage it anyway or open the rule's file: right-click the file, or press "
                     "Shift+F10 / the Menu key." if change.kind == "ignored" and not change.path.endswith("/")
                     else "")
+            if change.kind == "removed":
+                hint = "\n\nContent shows its last version, History the commits that changed it."
             self._diff.show_message(title, (change.note or "") + hint)
             return
         token = self._diff_token
@@ -701,7 +699,7 @@ class CommitPage(Adw.Bin):
         paths = list(item.unstage_paths)
         if item.is_folder and not self._selected_staged and self._hides_changes():
             # A folder's diff covers the files shown (M20).
-            paths = diff_paths(c for c in under if c.kind not in ("ignored", "unchanged", "untracked"))
+            paths = diff_paths(c for c in under if c.kind not in ("ignored", "unchanged", "untracked", "removed"))
             if not paths and not untracked:
                 self._diff.show_message("Nothing to show", "No changed file of this folder is shown.")
                 return

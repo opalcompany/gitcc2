@@ -9,7 +9,7 @@ import asyncio
 import re
 from pathlib import Path
 
-from conftest import commit_file
+from conftest import commit_file, method_body, window_source
 from gitcc.git.repo import Repo
 from gitcc.git.runner import GitRunner
 from gitcc.widgets import action_gate
@@ -103,10 +103,9 @@ def test_every_page_that_waits_is_released_after_a_refusal():
     Branches) wait for the window to release them; a click refused while another
     action runs must not leave them waiting: each has a `busy` property and is in
     MainWindow._waiting_pages, and _run releases them when it refuses."""
-    window = (SRC / "window.py").read_text(encoding="utf-8")
-    run = window[window.index("    def _run(self, work"):window.index("    def _waiting_pages")]
+    run = method_body("_run")
     assert "may_start" in run and "_release_refused_pages()" in run and "WAIT_TEXT" in run
-    waiting = window[window.index("    def _waiting_pages"):window.index("    def _release_refused_pages")]
+    waiting = method_body("_waiting_pages")
     for name in ("push_page.py", "group_push_page.py", "branches_page.py", "group_branches_view.py"):
         text = (SRC / "widgets" / name).read_text(encoding="utf-8")
         assert re.search(r"self\._busy = True", text), name
@@ -119,9 +118,9 @@ def test_the_window_names_gitcc_own_work_and_the_ticks():
     """The check after each refresh must never block a click (QUIET), opening group
     mode shows the strip (INTERNAL), and the Commit page's ticks are queued, not
     refused, while other ticks run (STAGING); everything else is an action."""
-    window = (SRC / "window.py").read_text(encoding="utf-8")
+    window = window_source()
     assert "self._run(self._check_group_alignment(state), ActionKind.QUIET)" in window
     assert "self._enter_group_mode(group, self._group_token), ActionKind.INTERNAL)" in window
     assert "self._run(lambda: self._stage_folders(repo, paths), ActionKind.STAGING)" in window
-    target = window[window.index("    def _run_on_target"):window.index("    def _on_compare_changed")]
+    target = method_body("_run_on_target")
     assert "ActionKind.STAGING" in target

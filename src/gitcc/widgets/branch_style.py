@@ -29,6 +29,7 @@ from gitcc.git.group_branches import SWITCH_HERE, SwitchLine, SwitchNote, note_t
 from gitcc.widgets import layout
 from gitcc.widgets.branch_css import (
     PAGE,
+    PAGE_KINDS,
     STRIP_GROUP,
     SWITCH_TAGS,
     TINTED,
@@ -42,13 +43,14 @@ from gitcc.widgets.branch_css import (
 
 _provider: Gtk.CssProvider | None = None
 
-# The context band below the header bar (CLAUDE.md §4.1): branch bar and identity
-# box in one row of their own shade. Only theme colors, mixed: they follow light and
-# dark mode by themselves, and use no hue that could be mistaken for a branch color.
+# The context band below the header bar (CLAUDE.md §4.1): identity and branch bar
+# in one row. Its background is the visible page's (owner, 2026-12-15: "less
+# confusion"; was a shade of its own): no background of its own, plus the page's
+# tint classes while a tinted page shows (follow_page_tint). A thin line keeps it
+# apart from the header bar.
 CONTEXT_BAND = "gitcc-context-band"
 BARS_CSS = f"""
 .{CONTEXT_BAND} {{
-  background-color: mix(@headerbar_bg_color, @headerbar_fg_color, 0.05);
   box-shadow: inset 0 1px @headerbar_shade_color;
 }}
 """
@@ -156,6 +158,20 @@ def set_page_tint(page: Gtk.Widget, kind: BranchKind) -> None:
     stay neutral inside (branch_css._page_rules)."""
     page.add_css_class(PAGE)
     page.add_css_class(page_css_class(kind))
+
+
+def follow_page_tint(widget: Gtk.Widget, kind: BranchKind | None) -> None:
+    """The context band in the visible page's background (owner, 2026-12-15): the
+    page's tint classes while Workspace (current branch) or Push (remote) shows,
+    none on Branches and Init. The page's rules then paint the band's chips opaque,
+    as inside the page (never a tint on a tint, branch_css._page_rules)."""
+    for other in PAGE_KINDS:
+        widget.remove_css_class(page_css_class(other))
+    if kind is None:
+        widget.remove_css_class(PAGE)
+    else:
+        widget.add_css_class(PAGE)
+        widget.add_css_class(page_css_class(kind))
 
 
 _STRIP_ATTR = "_gitcc_strip_classes"

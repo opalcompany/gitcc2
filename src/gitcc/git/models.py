@@ -300,6 +300,16 @@ class BranchComparison:
     # "=" commits paired across the sides, (source side id, current side id): the
     # same change, shown with the same dot (M25).
     pairs: tuple[tuple[str, str], ...] = ()
+    # The commit the other side (the current branch or the merge destination, M32)
+    # pointed to: the id Repo.merge_into checks before moving the destination.
+    target_tip: str = ""
+    # M34 (owner, 2026-12-16, "squash again"): the other side was merged into
+    # `source` after they parted (`brought_in`: that merge commit on source's
+    # first-parent line; in group mode one per project); `earlier`: the ids of
+    # source's own commits from before it, which a pack does not count (their
+    # changes came with it or earlier).
+    brought_in: frozenset[str] = frozenset()
+    earlier: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)

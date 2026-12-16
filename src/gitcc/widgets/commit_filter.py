@@ -181,18 +181,21 @@ def name_matches(path: str, include: Iterable[str], exclude: Iterable[str]) -> b
     return not any(_matches(path, p) for p in exclude)
 
 
-# The boxes of changed files (to work on and ready to commit), all on at first.
+# The boxes of changed files (to work on and ready to commit).
 CHANGE_BOXES = frozenset({color_key(Tier.TODO, MODIFIED), color_key(Tier.TODO, GONE),
                           color_key(Tier.DONE, MODIFIED), color_key(Tier.DONE, ADDED),
                           color_key(Tier.DONE, GONE), color_key(Tier.DONE, RENAMED)})
+# Ticked at first: only "To work on" (owner, 2026-12-15; with Kind.UNTRACKED in
+# DEFAULT_KINDS: M, D, ?). Staged files are in "Will be committed", never filtered.
+START_CHANGES = frozenset({color_key(Tier.TODO, MODIFIED), color_key(Tier.TODO, GONE)})
 
 
 @dataclass(frozen=True)
 class Filter:
     text: str = ""
     kinds: frozenset[Kind] = field(default=DEFAULT_KINDS)
-    # Of the changed files (Kind.CHANGES), the boxes ticked (CHANGE_BOXES).
-    changes: frozenset[str] = field(default=CHANGE_BOXES)
+    # Of the changed files (Kind.CHANGES), the boxes ticked (of CHANGE_BOXES).
+    changes: frozenset[str] = field(default=START_CHANGES)
 
     @property
     def patterns(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -290,6 +293,21 @@ def filter_of(f: Filter, boxes: Iterable[Box], ticked: set[str]) -> Filter:
     if changes:
         kinds.add(Kind.CHANGES)
     return replace(f, kinds=frozenset(kinds), changes=changes)
+
+
+def shows_every_kind(f: Filter, boxes: Iterable[Box]) -> bool:
+    """Every box ticked: every file is shown (but for the name filter)."""
+    return all(box_on(f, box) for box in boxes)
+
+
+def all_files(f: Filter, boxes: Iterable[Box], on: bool, before: Filter | None, start: Filter) -> Filter:
+    """The Filters line's overall switch (M27, owner 2026-12-14: "if I want the mode
+    where I see every file, one button is enough"). On: every box ticked. Off: the
+    boxes ticked before it was turned on (`before`), else the page's start. The
+    name filter is kept either way: it is typed, not a box."""
+    if on:
+        return filter_of(f, boxes, {box.key for box in boxes})
+    return replace(before or start, text=f.text)
 
 
 def box_counts(changes: Iterable[FileChange], name_filter: Filter, read: set[Kind]) -> dict[str, int | None]:

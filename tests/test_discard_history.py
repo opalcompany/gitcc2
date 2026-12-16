@@ -42,9 +42,10 @@ def test_plan_discard_sorts_files_by_what_happens():
     assert plan.restored == ["src/a.py", "src/moved.py"]
     assert plan.deleted_new == ["src/new.py"]
     assert plan.untracked == ["src/tmp.txt"]
-    assert plan.restore_paths == ["src/", "old/moved.py"]
-    assert restore_args(plan) == ["restore", "--source=HEAD", "--staged", "--worktree", "--",
-                                  "src/", "old/moved.py"]
+    # Exactly the files listed, never the folder (security review 2026-12-14, H2).
+    assert plan.restore_paths == ["src/a.py", "src/moved.py", "src/new.py", "old/moved.py"]
+    assert restore_args("/tmp/list") == ["restore", "--source=HEAD", "--staged", "--worktree",
+                                         "--pathspec-from-file=/tmp/list", "--pathspec-file-nul"]
     assert clean_args(["src/tmp.txt"]) == ["clean", "-f", "--", "src/tmp.txt"]
 
     only_untracked = plan_discard(changes, "src/tmp.txt", is_folder=False)
@@ -77,6 +78,27 @@ def test_discard_folder_keeps_untracked_unless_ticked(setup):
 
     run(scenario())
     assert (setup.alice / "README.md").read_text() == "outside\n"
+
+
+def test_discard_restores_only_the_files_listed(setup):
+    """Discard of a folder restores exactly the files the confirmation listed, never
+    the folder: a file of that folder saved after the list was made (an editor's
+    autosave while the dialog was open) keeps its change (security review
+    2026-12-14, H2: it was reverted without being shown)."""
+    commit_file(setup.alice, "src/a.py", "a\n", "Add a")
+    commit_file(setup.alice, "src/b.py", "b\n", "Add b")
+    (setup.alice / "src/a.py").write_text("a changed\n")
+
+    async def scenario():
+        repo = await open_repo(setup.alice)
+        plan = plan_discard(repo.state.status.changes, "src", is_folder=True)
+        assert plan.restored == ["src/a.py"]
+        (setup.alice / "src/b.py").write_text("b saved later\n")  # after the list was shown
+        await repo.discard(plan, delete_untracked=False)
+
+    run(scenario())
+    assert (setup.alice / "src/a.py").read_text() == "a\n"
+    assert (setup.alice / "src/b.py").read_text() == "b saved later\n"
 
 
 def test_discard_refused_without_commits(tmp_path):

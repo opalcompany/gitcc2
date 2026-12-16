@@ -1,5 +1,6 @@
-"""Local/remote branch dropdowns, New branch (+), ahead/behind, tracked badge, fetch
-freshness. See CLAUDE.md §4.2.
+"""Local branch dropdown, New branch (+), ahead/behind, remote chip and the remote's
+branch dropdown, tracked badge, fetch freshness. See CLAUDE.md §4.2; the band's
+center since milestone 29 (the identity on its left, widgets/context_band.py).
 
 The selected branches are shown as chips (current-branch color and laptop icon on the
 left, remote color and cloud icon on the right, CLAUDE.md §4.11); the popup lists
@@ -15,9 +16,29 @@ from gi.repository import GLib, GObject, Gtk
 
 from gitcc import config
 from gitcc.git.models import RepoState
-from gitcc.widgets.branch_css import BranchKind
-from gitcc.widgets.branch_style import branch_dropdown
+from gitcc.widgets import upstream_text
+from gitcc.widgets.band_text import SyncPill, remote_branch_choices, sync_pill
+from gitcc.widgets.branch_css import BranchKind, sync_css_class
+from gitcc.widgets.remote_chip import RemoteChip
+from gitcc.widgets.branch_style import accessible_label, branch_dropdown
 from gitcc.widgets.summaries import relative_time
+
+
+def _word(text: str) -> Gtk.Label:
+    """A word of the band's sentence (owner, 2026-12-15), dim: the chips stand out."""
+    return Gtk.Label(label=text, valign=Gtk.Align.CENTER, css_classes=["dim-label"])
+
+
+def _chip_button(icon: str, label: str, kind: BranchKind, action: str, tooltip: str) -> Gtk.Button:
+    """An action as a chip with its words, in the color of what it acts on (owner,
+    2026-12-15): New branch (local blue), Fetch (remote purple)."""
+    chip = Gtk.Box(spacing=4, css_classes=["branch-chip", kind.css_class])
+    chip.append(Gtk.Image(icon_name=icon))
+    chip.append(Gtk.Label(label=label))
+    button = Gtk.Button(child=chip, valign=Gtk.Align.CENTER, action_name=action,
+                        css_classes=["flat", "gitcc-pill-button"], tooltip_text=tooltip)
+    button.update_property([Gtk.AccessibleProperty.LABEL], [label])
+    return button
 
 
 class BranchBar(Gtk.Box):
@@ -35,11 +56,15 @@ class BranchBar(Gtk.Box):
         # One row (milestone 21): no captions above the dropdowns; the chips' icon and
         # color say which is which, the tooltips say it in words.
         super().__init__(spacing=12)
-        # Two groups: side by side, or stacked in a narrow window (M3, set_narrow).
+        # Three groups: the local branch, the remote branch, and at the right the
+        # actions and counts (owner, 2026-12-15: New branch, ↑↓, Fetch, freshness);
+        # side by side, or stacked in a narrow window (M3, set_narrow).
         self._row1 = Gtk.Box(spacing=12)
-        self._row2 = Gtk.Box(spacing=12, hexpand=True)
+        self._row2 = Gtk.Box(spacing=12)
+        self._row3 = Gtk.Box(spacing=12, hexpand=True, halign=Gtk.Align.END)
         super().append(self._row1)
         super().append(self._row2)
+        super().append(self._row3)
         self._narrow = False
         self._updating = False
         self._local_names: list[str | None] = []  # None = detached placeholder row
@@ -47,23 +72,27 @@ class BranchBar(Gtk.Box):
         self._placeholders: set[str] = set()  # labels of the None rows (see _update)
         self._last_fetch: float | None = None
 
+        # The band reads as a sentence (owner, 2026-12-15): "Committing as [identity]
+        # on [develop ▾] compared with remote [☁ origin ▾] / [develop ▾] default …
+        # [+ New branch] [↑2 ↓1] [Fetch] fetched 2 h ago"; the words are dim, the
+        # chips carry the colors.
+        self._row1.append(_word("on"))
         self._local, self._local_model = branch_dropdown(BranchKind.CURRENT, self._is_branch)
         self._local.set_tooltip_text("Local branch you are working on: choose another to switch to it")
         self._local.set_valign(Gtk.Align.CENTER)
         self._local.connect("notify::selected", self._on_local_selected)
         self._row1.append(self._local)
-        # Milestone 20.1: a new branch from a local branch (the window's dialog).
-        new_branch = Gtk.Button(icon_name="list-add-symbolic", valign=Gtk.Align.CENTER,
-                                action_name="win.new-branch", css_classes=["flat"],
-                                tooltip_text="New branch… (from a local branch)")
-        new_branch.update_property([Gtk.AccessibleProperty.LABEL], ["New branch"])
-        self._row1.append(new_branch)
 
-        # Ahead/behind, between the two dropdowns.
-        self._ab_label = Gtk.Label(tooltip_text="Commits ahead of (↑) and behind (↓) the remote branch")
-        self._ab_label.add_css_class("monospace")
-        self._row1.append(self._ab_label)
-
+        # Milestone 29: "compared with [☁ origin ▾] [develop ▾]": the remote on its
+        # chip (its popover holds the URLs and Add / Remove remote), then that
+        # remote's branch (the reference for ↑↓, Pull and Push).
+        self._arrow = _word("compared with remote")
+        self._row2.append(self._arrow)
+        self.remote_chip = RemoteChip()
+        self._row2.append(self.remote_chip)
+        # "[☁ origin ▾] / [develop ▾]": read as origin/develop (owner, 2026-12-15).
+        self._slash = _word("/")
+        self._row2.append(self._slash)
         self._remote, self._remote_model = branch_dropdown(BranchKind.REMOTE, self._is_branch)
         self._remote.set_tooltip_text("Remote branch to compare, pull from and push to")
         self._remote.set_valign(Gtk.Align.CENTER)
@@ -79,13 +108,32 @@ class BranchBar(Gtk.Box):
         self._badge.add_css_class("caption-heading")
         self._row2.append(self._badge)
 
-        self._upstream_button = Gtk.Button(label="Set as upstream", valign=Gtk.Align.CENTER)
+        # Milestone 30: the default remote branch is git's upstream; "Make default"
+        # sets it (confirmed in words by the window, upstream_text.make_default_texts).
+        self._upstream_button = Gtk.Button(label="Make default…", valign=Gtk.Align.CENTER)
         self._upstream_button.add_css_class("flat")
         self._upstream_button.connect("clicked", self._on_set_upstream)
         self._row2.append(self._upstream_button)
 
+        # At the right (owner, 2026-12-15): New branch, the counts, Fetch, freshness.
+        # Milestone 20.1: a new branch from a local branch (the window's dialog); a
+        # chip in the local branch color with its words (the lone "+" was not read as
+        # "New branch"); Fetch the same way, in the remote color.
+        self._row3.append(_chip_button("list-add-symbolic", "New branch", BranchKind.LOCAL,
+                                       "win.new-branch", "New branch… (from a local branch)"))
+        # Ahead/behind in a pill colored as the groups' (red to push, light blue to
+        # pull, both split; band_text.sync_pill), the numbers kept.
+        self._ab_pill = Gtk.Box(valign=Gtk.Align.CENTER, css_classes=["gitcc-pill"], visible=False)
+        self._ab_label = Gtk.Label(css_classes=["caption", "numeric"])
+        self._ab_pill.append(self._ab_label)
+        self._ab_sync: str | None = None
+        self._row3.append(self._ab_pill)
+        self._fetch_chip = _chip_button("gitcc-fetch-symbolic", "Fetch", BranchKind.REMOTE, "win.fetch",
+                                        "Fetch the selected remote: see what it has new (nothing is merged)")
+        self._row3.append(self._fetch_chip)
+
         # Fetch freshness, at the end of the row (click: fetch now).
-        self._fetch_button = Gtk.Button(valign=Gtk.Align.CENTER, halign=Gtk.Align.END, hexpand=True)
+        self._fetch_button = Gtk.Button(valign=Gtk.Align.CENTER)
         self._fetch_button.add_css_class("flat")
         fetch_box = Gtk.Box(spacing=4)
         # Stale or never fetched: warning icon too, not color alone (F20).
@@ -100,33 +148,39 @@ class BranchBar(Gtk.Box):
         fetch_box.append(self._fetch_label)
         self._fetch_button.set_child(fetch_box)
         self._fetch_button.connect("clicked", lambda *_: self.emit("fetch-requested"))
-        self._row2.append(self._fetch_button)
+        self._row3.append(self._fetch_button)
 
         GLib.timeout_add_seconds(60, self._tick)
         self.update(None)
 
     # -- update from state --------------------------------------------------------
 
-    def update(self, state: RepoState | None) -> None:
+    def update(self, state: RepoState | None, remote_warning: bool = False) -> None:
+        """`remote_warning`: the chip's remote has a blocked protocol or credentials
+        in a URL (band_text.remote_warning; the band says it in words)."""
         self._updating = True
         try:
             self._update(state)
+            self.remote_chip.update(state, remote_warning)
         finally:
             self._updating = False
 
     def _update(self, state: RepoState | None) -> None:
         self.set_sensitive(state is not None)
         no_remote = state is not None and not state.remotes
-        self._remote_field.set_visible(not no_remote)
+        self._remote_field.set_visible(state is not None and not no_remote)
+        self._arrow.set_visible(state is not None and not no_remote)
+        self._slash.set_visible(state is not None and not no_remote)
         self._add_remote.set_visible(no_remote)
         if state is None:
             self._local_model.splice(0, self._local_model.get_n_items(), [])
             self._remote_model.splice(0, self._remote_model.get_n_items(), [])
-            self._ab_label.set_label("")
+            self._set_pill(None)
             self._badge.set_visible(False)
             self._upstream_button.set_visible(False)
             self._last_fetch = None
             self._fetch_button.set_visible(False)
+            self._fetch_chip.set_visible(False)
             return
 
         head = state.head
@@ -148,54 +202,54 @@ class BranchBar(Gtk.Box):
         current = None if head.detached else head.head
         self._local.set_selected(names.index(current) if current in names else 0)
 
-        # Remote branches; the selection is the compare ref (default: upstream).
-        remote_names: list[str | None] = [b.name for b in state.remote_branches]
-        remote_labels = list(remote_names)
-        if not remote_names:
-            remote_names = [None]
-            remote_labels = [f"{state.selected_remote}: {head.head} not there yet"
-                             if state.selected_remote and head.head else "(no remote branches)"]
-        elif state.compare_ref is None:
-            # Show the truth instead of preselecting a branch nobody chose: the selected
-            # remote without this branch yet (a push creates it), or nothing.
-            remote_names.insert(0, None)
-            remote_labels.insert(0, f"{state.selected_remote}: {head.head} not there yet"
-                                 if state.selected_remote and head.head else "(none selected)")
-        if remote_names[0] is None:
-            self._placeholders.add(remote_labels[0])
-        self._remote_names = remote_names
-        self._remote_model.splice(0, self._remote_model.get_n_items(), remote_labels)
-        if state.compare_ref in remote_names:
-            self._remote.set_selected(remote_names.index(state.compare_ref))
-        else:
-            self._remote.set_selected(0)
+        # The selected remote's branches (M29: the remote is on its chip); the
+        # selection is the compare ref (default: upstream); a first row says the truth
+        # when none is chosen (band_text.remote_branch_choices).
+        choices = remote_branch_choices(state)
+        self._placeholders |= choices.placeholders
+        self._remote_names = list(choices.names)
+        self._remote_model.splice(0, self._remote_model.get_n_items(), list(choices.labels))
+        self._remote.set_selected(choices.selected)
 
         # Ahead/behind relative to the compare ref.
-        if state.compare_ahead is not None:
-            self._ab_label.set_label(f"↑{state.compare_ahead} ↓{state.compare_behind}")
-        else:
-            self._ab_label.set_label("")
+        self._set_pill(sync_pill(state.compare_ahead, state.compare_behind, state.compare_ref))
 
-        # Tracked badge and "Set as upstream".
+        # The default badge and "Make default" (milestone 30: the default is the
+        # upstream, said in words so a push to the other remote is not missed).
         compare = state.compare_ref
         self._badge.remove_css_class("success")
         self._badge.remove_css_class("warning")
         if compare is None:
             self._badge.set_label("no remote" if not state.remotes else "no upstream")
+            self._badge.set_tooltip_text("")
             self._badge.add_css_class("warning")
-        elif compare == head.upstream:
-            self._badge.set_label("tracked")
-            self._badge.add_css_class("success")
         else:
-            self._badge.set_label("not tracked")
-            self._badge.add_css_class("warning")
+            label, tooltip, warning = upstream_text.badge(state, compare)
+            self._badge.set_label(label)
+            self._badge.set_tooltip_text(tooltip)
+            self._badge.add_css_class("warning" if warning else "success")
         self._badge.set_visible(True)
-        can_track = compare is not None and compare != head.upstream and not head.detached
-        self._upstream_button.set_visible(can_track)
+        can_default = upstream_text.can_make_default(state, compare)
+        self._upstream_button.set_visible(can_default)
+        if can_default:
+            self._upstream_button.set_tooltip_text(
+                f"Make {compare} the default for {head.head}: gitcc and git push there from now on")
 
         self._last_fetch = state.last_fetch
         self._fetch_button.set_visible(bool(state.remotes))
+        self._fetch_chip.set_visible(bool(state.remotes))
         self._update_fetch_label()
+
+    def _set_pill(self, pill: SyncPill | None) -> None:
+        self._ab_pill.set_visible(pill is not None)
+        if self._ab_sync is not None:
+            self._ab_pill.remove_css_class(sync_css_class(self._ab_sync))
+        self._ab_sync = pill.sync if pill else None
+        if self._ab_sync is not None:
+            self._ab_pill.add_css_class(sync_css_class(self._ab_sync))
+        self._ab_label.set_label(pill.text if pill else "")
+        self._ab_pill.set_tooltip_text(pill.tooltip if pill else None)
+        accessible_label(self._ab_pill, pill.tooltip if pill else "")
 
     def _update_fetch_label(self) -> None:
         self._fetch_label.remove_css_class("warning")
@@ -220,10 +274,12 @@ class BranchBar(Gtk.Box):
                                            [f"Fetched {relative_time(self._last_fetch)}. Fetch now"])
 
     def set_narrow(self, narrow: bool) -> None:
-        """Narrow window (M3): the two groups stack, the freshness becomes an icon."""
+        """Narrow window (M3): the three groups stack (the actions at the left then),
+        the freshness becomes an icon."""
         self._narrow = narrow
         self.set_orientation(Gtk.Orientation.VERTICAL if narrow else Gtk.Orientation.HORIZONTAL)
         self.set_spacing(6 if narrow else 12)
+        self._row3.set_halign(Gtk.Align.START if narrow else Gtk.Align.END)
         self._update_fetch_label()
 
     def _tick(self) -> bool:

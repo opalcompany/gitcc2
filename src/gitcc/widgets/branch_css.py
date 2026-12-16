@@ -54,6 +54,8 @@ _BASE_CSS = """\
 .gitcc-statement { border-radius: 12px; padding: 10px 14px; }
 .gitcc-pill { border-radius: 9999px; padding: 2px 10px; background-color: alpha(currentColor, 0.08); }
 .gitcc-pill.warning { background-color: alpha(@warning_color, 0.15); }
+.gitcc-pill.error { background-color: alpha(@error_color, 0.15); }
+.gitcc-merge-table { border-radius: 10px; padding: 8px 12px; background-color: alpha(currentColor, 0.04); }
 .gitcc-pill-button { padding: 0; min-height: 0; border-radius: 9999px; }
 .gitcc-pill-button.gitcc-pill-active > .gitcc-pill { box-shadow: inset 0 0 0 2px @accent_color; }
 .gitcc-file-lit { background-color: alpha(@accent_bg_color, 0.25); border-radius: 6px; }

@@ -383,21 +383,22 @@ class GroupRepo(GObject.Object):
 
     # -- the Branches page in group mode (step 3a) -------------------------------------
 
-    async def compare(self, source: str, common: int) -> GroupComparison:
-        """`source` against the group's branch in every project that has a branch of
-        that name (local or remote); the others are listed as missing, with their
-        newest `common` commits of the group's branch as context (owner, 2026-12-08:
-        the right list always holds every project)."""
+    async def compare(self, source: str, common: int, target: str | None = None) -> GroupComparison:
+        """`source` against the group's branch (or the local branch `target`, the
+        merge destination, M32) in every project that has a branch of that name
+        (local or remote); the others are listed as missing, with their newest
+        `common` commits of that branch as context (owner, 2026-12-08: the right
+        list always holds every project)."""
         have, missing = self._with_source(source)
         per_project, problems, context, context_more = [], [], [], False
         for m in have:
             try:
-                per_project.append((m.label, await m.repo.compare(source, common)))
+                per_project.append((m.label, await m.repo.compare(source, common, target=target)))
             except (GitError, ValueError) as exc:
                 problems.append((m.label, explain(exc)))
         for label in missing:
             try:
-                commits, more = await self.member(label).recent_history(common)
+                commits, more = await self.member(label).recent_history(common, target)
             except (GitError, ValueError) as exc:
                 problems.append((label, explain(exc)))
                 continue
@@ -477,25 +478,28 @@ class GroupRepo(GObject.Object):
             (have if source in names else missing).append(m if source in names else m.label)
         return have, missing
 
-    async def merge_preview(self, source: str) -> GroupMergePreview:
-        """The dry run in every project that has `source` (read-only)."""
+    async def merge_preview(self, source: str, target: str | None = None) -> GroupMergePreview:
+        """The dry run in every project that has `source` (read-only), into the
+        group's branch or the local branch `target` (M32)."""
         have, missing = self._with_source(source)
         previews, problems = [], []
         for m in have:
             try:
-                previews.append((m.label, await m.repo.merge_preview(source)))
+                previews.append((m.label, await m.repo.merge_preview(source, target)))
             except (GitError, ValueError) as exc:
                 problems.append((m.label, explain(exc)))
         return GroupMergePreview(source, tuple(previews), tuple(missing), tuple(problems))
 
-    async def merge(self, source: str, strategy: Strategy) -> list[tuple[str, MergeOutcome]]:
+    async def merge(self, source: str, strategy: Strategy,
+                    message: str | None = None) -> list[tuple[str, MergeOutcome]]:
         """Merge `source` in every project that has something to bring, all or
         nothing (owner, 2026-12-04): every project checked and dry-run again first
         (no conflicts anywhere, nothing in the way, each on the group's branch); then
         project by project; if one fails, every project merged so far goes back by
         itself (`git reset --merge <id before>`: never --hard, milestone 24 audit
         H3), the failing one too when the merge stopped on conflicts (if git refused,
-        it changed nothing there), and GroupUndoneError says so.
+        it changed nothing there), and GroupUndoneError says so. `message`: the
+        merge commit's message in every project (M33), None for git's default.
         Returns what each merged project got."""
         for m in self.members:
             await m.repo.refresh()
@@ -517,7 +521,7 @@ class GroupRepo(GObject.Object):
                 m = self._member_obj(label)
                 before = (await m.repo.head_commit())[0]
                 try:
-                    done = await m.repo.merge(source, strategy)
+                    done = await m.repo.merge(source, strategy, self.branch, message)
                 except (GitError, ValueError) as exc:
                     await self._undo(steps, "merge", label, explain(exc))  # git changed nothing here
                 if not done:
@@ -527,6 +531,74 @@ class GroupRepo(GObject.Object):
         finally:
             self.request_refresh()
         return outcomes
+
+    async def merge_into(self, source: str, target: str, strategy: Strategy,
+                         ids: Mapping[str, tuple[str, str]], message: str | None = None
+                         ) -> list[tuple[str, MergeOutcome]]:
+        """Merge `source` into the local branch `target` of every project, without
+        switching (M32 S4): the group as one repository, all or nothing. `ids`:
+        project → (target's id, source's id) as the window showed them.
+
+        Checked first, nothing runs if one fails: no operation in progress, the dry
+        run again (no conflicts anywhere, every project compared, each able to move
+        forward for FF_ONLY), the ids known. Then Repo.merge_into project by project
+        (each checks its ids again); if one fails, the projects done so far go back
+        (`update-ref <old> <new>`: only if still at the new commit) and
+        GroupUndoneError says so. Your files and branches are never touched."""
+        for m in self.members:
+            await m.repo.refresh()
+        busy = [f"{m.label}: a {m.repo.state.operation.value} is in progress" for m in self.members
+                if m.repo.state is not None and m.repo.state.operation is not Operation.NONE]
+        if busy:
+            raise ValueError("Nothing was merged: " + "; ".join(busy) + ".")
+        preview = await self.merge_preview(source, target)
+        if preview.problems:
+            raise ValueError("Nothing was merged: the dry run did not finish in "
+                             + "; ".join(f"{label} ({why})" for label, why in preview.problems) + ".")
+        conflicts = [label for label, p in preview.previews if p.conflicts]
+        if conflicts:
+            raise ValueError(f"Nothing was merged: conflicts expected in {', '.join(conflicts)}. Merge that "
+                             "project alone first, on its branch.")
+        todo = [label for label, p in preview.previews if not p.up_to_date]
+        if not todo:
+            raise ValueError(f"Nothing was merged: {target} already has every commit of {source} in every project.")
+        if strategy is Strategy.FF_ONLY:
+            behind = [label for label, p in preview.previews if label in todo and not p.fast_forward]
+            if behind:
+                raise ValueError(f"Nothing was merged: {target} has commits of its own in {', '.join(behind)}, "
+                                 "so it cannot just move forward there.")
+        unknown = [label for label in todo if label not in ids]
+        if unknown:
+            raise ValueError(f"Nothing was merged: {', '.join(unknown)} changed since the window opened. "
+                             "Open Merge… again.")
+        steps: list[tuple[Member, str, str]] = []  # member, id before, id after
+        outcomes = []
+        try:
+            for label in todo:
+                m = self._member_obj(label)
+                old, source_oid = ids[label]
+                try:
+                    outcome = await m.repo.merge_into(source, target, strategy, old, source_oid, message)
+                    steps.append((m, old, await m.repo.branch_tip(target)))
+                except (GitError, ValueError) as exc:
+                    await self._undo_into(steps, target, label, explain(exc))
+                outcomes.append((label, outcome))
+        finally:
+            self.request_refresh()
+        return outcomes
+
+    async def _undo_into(self, steps: list[tuple[Member, str, str]], target: str, project: str,
+                         reason: str) -> None:
+        """Every project of `steps` back to its id before, newest first (only where
+        `target` is still at the new id), then GroupUndoneError."""
+        undone, not_back = [], []
+        for m, old, new in reversed(steps):
+            try:
+                await m.repo.undo_merge_into(target, new, old)
+                undone.append(m.label)
+            except (GitError, ValueError) as exc:
+                not_back.append(f"{m.label} could not go back ({explain(exc)})")
+        raise GroupUndoneError("merge", project, reason, undone, not_back)
 
     # -- explorer step B2: cherry-pick in every project ---------------------------------
 

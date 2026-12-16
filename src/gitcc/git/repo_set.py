@@ -78,10 +78,12 @@ class AlignStep:
         if self.problem or self.action is AlignAction.NOTHING:
             return None
         if self.action is AlignAction.SWITCH:
-            return ["switch", branch]
+            return ["switch", "--no-overwrite-ignore", branch]
         if self.action is AlignAction.TRACK:
-            return ["switch", "--track", "-c", branch, "--end-of-options", f"refs/remotes/{self.remote_branch}"]
-        return ["switch", "--no-track", "-c", branch, "--end-of-options", f"refs/heads/{self.start}"]
+            return ["switch", "--no-overwrite-ignore", "--track", "-c", branch, "--end-of-options",
+                    f"refs/remotes/{self.remote_branch}"]
+        return ["switch", "--no-track", "--no-overwrite-ignore", "-c", branch, "--end-of-options",
+                f"refs/heads/{self.start}"]
 
     def describe(self, branch: str) -> str:
         """The row's text in the Link dialog (M14)."""

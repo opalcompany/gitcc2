@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+import gitcc
 from gitcc import datadir
 from gitcc.git import urls
 
@@ -31,6 +32,44 @@ def commit_file(repo: Path, path: str, content: str, message: str) -> None:
     file.write_text(content)
     git(repo, "add", "--", path)
     git(repo, "commit", "-q", "-m", message)
+
+
+SRC = Path(gitcc.__file__).parent  # the package the tests import, as the other scans
+# Widgets split from window.py (refactoring R4): self-contained classes, scanned with it.
+WINDOW_WIDGETS = ("layout_report.py", "console_status.py", "context_band.py")
+
+
+def window_mixin_files() -> list[Path]:
+    """window.py and the mixins split from it (refactoring R4, `gitcc/win/`): the
+    files whose methods make up MainWindow."""
+    return [SRC / "window.py", *sorted((SRC / "win").glob("*.py"))]
+
+
+def window_files() -> list[Path]:
+    """Every file holding code of the main window: the mixin files and the widgets
+    split from window.py. Source scans that read "window.py" read all of them."""
+    widgets = [SRC / "widgets" / name for name in WINDOW_WIDGETS]
+    return window_mixin_files() + [path for path in widgets if path.exists()]
+
+
+def window_source() -> str:
+    return "\n".join(path.read_text(encoding="utf-8") for path in window_files())
+
+
+def method_body(name: str) -> str:
+    """The source of the main window's method `name`, in whichever file of
+    window_files() it lives: from its `def` to the next method at the same level.
+    Exactly one definition, else the test fails (a scan must never read the wrong one)."""
+    import re
+    found = []
+    for path in window_files():
+        source = path.read_text(encoding="utf-8")
+        for match in re.finditer(rf"\n    (async )?def {name}\(", source):
+            following = re.search(r"\n    (@|(async )?def )", source[match.start() + 1:])
+            end = following.start() + match.start() + 1 if following else len(source)
+            found.append(source[match.start():end])
+    assert len(found) == 1, f"{name}: {len(found)} definitions"
+    return found[0]
 
 
 @dataclass

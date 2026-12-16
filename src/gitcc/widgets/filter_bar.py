@@ -15,7 +15,11 @@ square of its row color and its count) where the symbol can be in that state
 (commit_filter.BOXES). The grid starts closed (owner, 2026-12-09), only the last
 row shows, "Filters" carrying the ticked boxes' squares and counts:
 
-    ▸ Filters ■ 12 M  ■ 2 D  ■ 5 ?  ■ 3 M  ■ 1 A   ⌕ [name filter …    ]  Showing 23 of 340   Clear
+    ▸ Filters ■ 12 M  ■ 2 D  ■ 5 ?  ■ 3 M  ■ 1 A  All files ○  ⌕ [name filter …  ]  Showing 23 of 340  Clear
+
+"All files" (M27, owner 2026-12-14): one switch for every file; off, the boxes
+ticked before it went on (commit_filter.all_files). It follows the boxes: on exactly
+while every one is ticked.
 """
 
 from __future__ import annotations
@@ -37,11 +41,13 @@ from gitcc.widgets.commit_filter import (
     Filter,
     Kind,
     Tier,
+    all_files,
     box_counts,
     box_on,
     color_key,
     filter_of,
     showing_line,
+    shows_every_kind,
     ticked_counts,
     ticked_words,
 )
@@ -110,6 +116,20 @@ class FilterBar(Gtk.Box):
         self._toggle.set_child(toggle_content)
         self._toggle.connect("toggled", lambda *_: self._on_toggled())
         line.append(self._toggle)
+        # One overall switch (M27, owner 2026-12-14): every file with one click; off,
+        # the boxes ticked before. On the line, so it works with the grid closed.
+        self._before: Filter | None = None  # the filter before "All files" went on
+        self._syncing = False  # while the switch follows the boxes
+        all_box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER,
+                          tooltip_text="Show every file of the work tree: unchanged and ignored ones too. "
+                                       "Off: back to the boxes ticked before.")
+        all_label = Gtk.Label(label="All files")
+        self._all = Gtk.Switch(active=shows_every_kind(start, self._boxes), valign=Gtk.Align.CENTER)
+        self._all.update_relation([Gtk.AccessibleRelation.LABELLED_BY], [all_label])
+        self._all.connect("notify::active", lambda *_: self._on_all_switched())
+        all_box.append(all_label)
+        all_box.append(self._all)
+        line.append(all_box)
         self._number: dict[str, int | None] = {}
         self._on_toggled()
         self._search = Gtk.SearchEntry(placeholder_text="Filter by name: *.java  src/  !test/", hexpand=True)
@@ -204,17 +224,35 @@ class FilterBar(Gtk.Box):
         self._quiet = True
         try:
             self._search.set_text("")
-            for box in self._boxes:
-                self._buttons[box.key].set_active(box_on(self._start, box))
+            self._tick(self._start)
         finally:
             self._quiet = False
         if self._timer:
             GLib.source_remove(self._timer)
             self._timer = 0
         self.filter = self._start
+        self._before = None
         self._fill_summary()
+        self._sync_all()
         if before != self._start:
             self.emit("changed")
+
+    def show_everything(self, clear_text: bool) -> None:
+        """"Show in Workspace" for a file the filters hide (M27): "All files" on, so
+        turning it off gives the ticks back; with `clear_text`, no name filter either
+        (it hides the file). One "changed" per change."""
+        if clear_text and self.filter.text:
+            if self._timer:
+                GLib.source_remove(self._timer)
+                self._timer = 0
+            quiet, self._quiet = self._quiet, True
+            try:
+                self._search.set_text("")
+            finally:
+                self._quiet = quiet
+            self._set(replace(self.filter, text=""))
+        if not self._all.get_active():
+            self._all.set_active(True)  # _on_all_switched: every box, the ticks before kept
 
     # -- the controls --------------------------------------------------------------
 
@@ -247,8 +285,42 @@ class FilterBar(Gtk.Box):
         if new != self.filter:
             self.filter = new
             self._fill_summary()
+            self._sync_all()
             if not self._quiet:
                 self.emit("changed")
+
+    def _tick(self, f: Filter) -> None:
+        """The checkboxes as `f` says (the caller keeps them quiet)."""
+        for box in self._boxes:
+            self._buttons[box.key].set_active(box_on(f, box))
+
+    def _sync_all(self) -> None:
+        """The overall switch follows the boxes: on exactly while every one is ticked."""
+        every = shows_every_kind(self.filter, self._boxes)
+        if self._all.get_active() != every:
+            self._syncing = True
+            try:
+                self._all.set_active(every)
+            finally:
+                self._syncing = False
+
+    def _on_all_switched(self) -> None:
+        """The user turned "All files" on (every box ticked, the filter before kept)
+        or off (back to it; commit_filter.all_files)."""
+        if self._syncing:
+            return
+        on = self._all.get_active()
+        if on:
+            self._before = self.filter
+        new = all_files(self.filter, self._boxes, on, self._before, self._start)
+        if not on:
+            self._before = None
+        quiet, self._quiet = self._quiet, True
+        try:
+            self._tick(new)
+        finally:
+            self._quiet = quiet
+        self._set(new)
 
     def _on_search_changed(self) -> None:
         if self._quiet:
