@@ -8,6 +8,7 @@ Everything runs offline in a temp dir, with the user's real git config isolated
 from __future__ import annotations
 
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,6 +17,25 @@ import pytest
 import gitcc
 from gitcc import datadir
 from gitcc.git import urls
+
+_STARTED: list[float] = []  # when the run started (pytest_sessionstart)
+
+
+def pytest_sessionstart(session) -> None:
+    _STARTED[:] = [time.time()]
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config) -> None:
+    """At the end of every run, when it started and ended (owner, 2026-12-16: to
+    tell which run a pasted result comes from); just above pytest's own last line
+    ("n passed in …"), so `| tail -40` keeps it."""
+    terminalreporter.write_sep("-", run_times(_STARTED[0] if _STARTED else time.time(), time.time()))
+
+
+def run_times(started: float, ended: float) -> str:
+    """"run started 2026-12-16 15:40:02, ended 15:44:31" (local time)."""
+    return (f"run started {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(started))}, "
+            f"ended {time.strftime('%H:%M:%S', time.localtime(ended))}")
 
 
 def git(cwd: Path, *args: str) -> str:

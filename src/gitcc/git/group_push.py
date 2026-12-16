@@ -121,13 +121,13 @@ async def load_project(label: str, repo, branch: str, remote: str | None) -> Pro
         return item
     plan = item.plan
     try:
-        outgoing, urls = await asyncio.gather(
+        outgoing, (urls, key) = await asyncio.gather(
             repo.outgoing(plan.local, plan.remote, plan.target if plan.exists else None),
-            repo.push_urls(plan.remote),
+            repo.push_urls_and_key(plan.remote),
         )
     except (GitError, ValueError) as exc:
         return ProjectPush(label, plan, problem=f"cannot list the outgoing commits: {explain(exc)}")
-    plan = plan.with_urls(urls)
+    plan = plan.with_urls(urls, key)
     if plan.blocked:
         return ProjectPush(label, plan, problem=plan.blocked)
     plan = replace(plan, tip=outgoing.tip, sent_paths=outgoing.sent_paths,

@@ -3,8 +3,13 @@
 Rules enforced here, so no caller can get them wrong:
 - argument lists only, never a shell;
 - no terminal prompts: stdin is /dev/null, GIT_TERMINAL_PROMPT=0, and the child runs
-  in its own session (no controlling terminal), so ssh can never hang waiting for a
-  passphrase or a host-key confirmation; it fails with a clear error instead;
+  in its own session (no controlling terminal), so ssh can never hang on a hidden
+  prompt for a passphrase or a host-key confirmation. A key's passphrase comes from
+  the user's ssh-agent (SSH_AUTH_SOCK; GNOME's asks in a window of its own), or from
+  the system's graphical ssh-askpass, which ssh starts by its built-in path when
+  DISPLAY is set and the program is installed (SSH_ASKPASS itself is dropped);
+  without either ssh fails with a clear error. An unknown host key always fails
+  (accepted once in a terminal);
 - read-only queries use GIT_OPTIONAL_LOCKS=0, so background refreshes never take
   locks that would block the user's own git commands in a terminal;
 - pathspecs are literal (GIT_LITERAL_PATHSPECS=1): no glob matching on file names;

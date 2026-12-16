@@ -360,6 +360,7 @@ class DeletePlan:
     lost_if_both: tuple[LogEntry, ...] = ()
     remote_refused: str | None = None  # why the upstream cannot be deleted with it
     push_urls: tuple[str, ...] = ()  # redacted, as shown
+    push_urls_key: str | None = None  # their fingerprint with the hidden parts (repo.push_urls_key)
 
     @property
     def in_sync(self) -> bool:

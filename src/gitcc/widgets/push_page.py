@@ -72,8 +72,9 @@ class PushPage(Adw.Bin):
         # Ctrl+Shift+P before the page had loaded: the push it was for (_push_key)
         self._push_when_loaded: tuple | None = None
         self.connect("unmap", lambda *_: setattr(self, "_push_when_loaded", None))
-        # (remote, push URLs from `git remote get-url --push --all`), from the last load
-        self._read_urls: tuple[str, tuple[str, ...]] | None = None
+        # (remote, push URLs from `git remote get-url --push --all`, their fingerprint),
+        # from the last load
+        self._read_urls: tuple[str, tuple[str, ...], str | None] | None = None
 
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self._header = self._build_header()
@@ -303,14 +304,14 @@ class PushPage(Adw.Bin):
         """Show the push URLs read with get-url (what git really uses) instead of
         those of `git remote -v`, as long as they are for the same remote."""
         if self._read_urls is not None and plan.remote == self._read_urls[0]:
-            return plan.with_urls(self._read_urls[1])
+            return plan.with_urls(self._read_urls[1], self._read_urls[2])
         return plan
 
     async def _load_outgoing(self, repo: Repo, token: int, plan: PushPlan) -> None:
         try:
-            outgoing, urls = await asyncio.gather(
+            outgoing, (urls, key) = await asyncio.gather(
                 repo.outgoing(plan.local, plan.remote, plan.target if plan.exists else None),
-                repo.push_urls(plan.remote),
+                repo.push_urls_and_key(plan.remote),
             )
         except (GitError, ValueError) as exc:
             if token == self._load_token:
@@ -320,7 +321,7 @@ class PushPage(Adw.Bin):
             return
         if token == self._load_token:
             self._error = None
-            self._read_urls = (plan.remote, urls)
+            self._read_urls = (plan.remote, urls, key)
             self._plan = self._with_read_urls(self._plan)
             self._set_outgoing(outgoing)
             wanted, self._push_when_loaded = self._push_when_loaded, None
@@ -575,8 +576,9 @@ class PushPage(Adw.Bin):
                            history_only=out.history_only, remote_refs=out.remote_refs)
             self.emit("push-requested", plan, len(self._outgoing.commits))
 
-    def show_changed_urls(self, remote: str, urls: tuple[str, ...]) -> None:
-        """The push was refused because the URLs changed: show the new ones at once."""
-        self._read_urls = (remote, urls)
+    def show_changed_urls(self, remote: str, urls: tuple[str, ...], key: str | None = None) -> None:
+        """The push was refused because the URLs changed: show the new ones at once
+        (with their fingerprint: the next push is compared with these)."""
+        self._read_urls = (remote, urls, key)
         self._plan = self._with_read_urls(self._plan)
         self._render()

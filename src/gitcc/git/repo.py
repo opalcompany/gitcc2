@@ -163,9 +163,18 @@ class PushChangedError(ValueError):
     """The push was not run: where it would go (`urls`) or what it would send changed
     since the Push page showed it (CLAUDE.md §3, data-flow guarantee)."""
 
-    def __init__(self, message: str, urls: tuple[str, ...] = ()):
+    def __init__(self, message: str, urls: tuple[str, ...] = (), urls_key: str | None = None):
         self.urls = urls  # the push URLs as they are now (redacted), if they changed
+        self.urls_key = urls_key  # and their fingerprint (push_urls_key)
         super().__init__(message)
+
+
+def push_urls_key(urls: tuple[str, ...]) -> str:
+    """A fingerprint of push URLs as git has them, the parts that are shown redacted
+    included: the URLs shown are redacted, so comparing only them would miss a change
+    in a hidden part (a user name or token; review 2026-12-16, low). Kept in memory
+    with the plan, never shown or stored."""
+    return hashlib.sha256("\0".join(urls).encode("utf-8", "surrogateescape")).hexdigest()
 
 
 def _default_compare_ref(header, remotes, names: set[str]) -> str | None:
@@ -680,6 +689,12 @@ class Repo(GObject.Object):
         confirmation show them."""
         return tuple(redact(u) for u in await self.remote_urls(remote, push=True))
 
+    async def push_urls_and_key(self, remote: str) -> tuple[tuple[str, ...], str]:
+        """push_urls, and the fingerprint of the URLs as git has them (push_urls_key),
+        which the push compares right before it runs."""
+        urls = await self.remote_urls(remote, push=True)
+        return tuple(redact(u) for u in urls), push_urls_key(urls)
+
     @staticmethod
     def _refuse_blocked(urls: tuple[str, ...]) -> None:
         """A remote whose transport is not allowed (git://, http://, ...) is refused
@@ -1157,15 +1172,17 @@ class Repo(GObject.Object):
             return plan
         refused = await self._remote_delete_problem(state, remote, remote_branch)
         urls: tuple[str, ...] = ()
+        key = None
         if refused is None:
             try:
-                urls = tuple(redact(u) for u in await self._validate_network_remote(remote, push=True))
+                raw = await self._validate_network_remote(remote, push=True)
+                urls, key = tuple(redact(u) for u in raw), push_urls_key(raw)
             except ValueError as exc:
                 refused = str(exc)
         # Lost when both go: commits no other ref has (branches, remote branches, tags).
         lost, _more = await self._log_capped(tip, "--not", f"--exclude=refs/heads/{name}",
                                              f"--exclude={upstream_ref}", "--all")
-        return replace(plan, remote_refused=refused, push_urls=urls, lost_if_both=lost)
+        return replace(plan, remote_refused=refused, push_urls=urls, push_urls_key=key, lost_if_both=lost)
 
     async def _upstream_of(self, name: str) -> tuple[str, str | None, str | None, str | None]:
         """Full ref of the local branch's upstream ("" if none), its remote and the
@@ -1277,11 +1294,12 @@ class Repo(GObject.Object):
         if refused:
             raise ValueError(refused)
         await self._validate_branch(plan.remote_branch)
-        urls = tuple(redact(u) for u in await self._validate_network_remote(plan.remote, push=True))
-        if urls != plan.push_urls:
+        raw = await self._validate_network_remote(plan.remote, push=True)
+        urls, key = tuple(redact(u) for u in raw), push_urls_key(raw)
+        if urls != plan.push_urls or key != plan.push_urls_key:
             raise PushChangedError(f"The push URLs of {plan.remote} changed since they were shown (for example in "
                                    "a terminal). Nothing was deleted. Check where it would go now, then try again.",
-                                   urls)
+                                   urls, key)
         await self._action(*delete_remote_args(plan.remote, plan.remote_branch, plan.tip_oid, dry_run))
 
     async def track_remote_branch(self, remote_branch: str) -> None:
@@ -1363,6 +1381,7 @@ class Repo(GObject.Object):
         set_upstream: bool = False,
         *,
         expected_urls: tuple[str, ...] | None = None,
+        expected_urls_key: str | None = None,
         expected_tip: str | None = None,
         expected_remote_refs: tuple[tuple[str, str], ...] | None = None,
     ) -> None:
@@ -1371,19 +1390,21 @@ class Repo(GObject.Object):
         push_plan.push_args).
 
         Right before pushing, the push URLs and the branch tip are read again: if
-        they differ from what the user saw (`expected_urls`, redacted as shown;
+        they differ from what the user saw (`expected_urls`, redacted as shown, and
+        `expected_urls_key`, their fingerprint with the hidden parts, push_urls_key;
         `expected_tip`, the commit the Push page listed up to), nothing is pushed
         and PushChangedError says why (CLAUDE.md §3, data-flow guarantee).
         """
         await self._validate_branch(local)
         await self._validate_branch(remote_branch)
         urls = await self._validate_network_remote(remote, push=True)
-        now = tuple(redact(u) for u in urls)
-        if expected_urls is not None and now != tuple(expected_urls):
+        now, key = tuple(redact(u) for u in urls), push_urls_key(urls)
+        if (expected_urls is not None and now != tuple(expected_urls)) or \
+                (expected_urls_key is not None and key != expected_urls_key):
             raise PushChangedError(
                 f"The push URLs of {remote} changed since they were shown (for example in a "
                 "terminal). Nothing was pushed. Check where it would go now, then push again.",
-                now,
+                now, key,
             )
         if expected_tip is not None and await self._branch_tip(local) != expected_tip:
             raise PushChangedError(
@@ -2252,6 +2273,60 @@ class Repo(GObject.Object):
             single[oid] = parents[oid][0]
         return single
 
+    async def _untracked_in_the_way(self, oids: list[str]) -> list[str]:
+        """Files on disk that Git does not track (untracked or ignored) at a path the
+        commits `oids` write: git's cherry-pick has no --no-overwrite-ignore and
+        replaces an ignored one without a word (a local .env against a committed
+        one; security review 2026-12-14, the low left open after H1). Compared with
+        the index and the disk, like `_overwrite_losses`. Commits with more than one
+        parent (a cherry-pick started in a terminal with -m) are left to git."""
+        if not oids:
+            return []
+        result = await self.git("rev-list", "--no-walk=unsorted", "--parents", *oids, "--")
+        parents = parsers.parse_parents(result.text)
+        written: set[str] = set()
+        for oid in oids:
+            if len(parents.get(oid, ())) != 1:
+                continue
+            diff = await self.git("diff-tree", "-r", "-z", "--name-only", "--no-renames", *NO_EXTERNAL,
+                                  parents[oid][0], oid, "--")
+            written.update(parsers.split_nul(diff.stdout))
+        tracked = set(parsers.split_nul((await self.git("ls-files", "-z")).stdout))
+        return sorted(p for p in written if p not in tracked and os.path.lexists(self.root / p))
+
+    async def refuse_untracked_in_the_way(self, oids: list[str]) -> None:
+        """ValueError naming every such file, before anything runs (also GroupRepo's
+        cherry-pick, for every project before the first one runs)."""
+        in_the_way = await self._untracked_in_the_way(oids)
+        if in_the_way:
+            one = len(in_the_way) == 1
+            raise ValueError(
+                f"Nothing was copied: {'this file' if one else f'these {len(in_the_way)} files'} on disk "
+                f"{'is' if one else 'are'} not tracked by Git (new or ignored, a local .env for example), "
+                f"and the commits would replace {'it' if one else 'them'}; Git would do it without asking, "
+                f"and {'it' if one else 'they'} could not be recovered. Move or rename "
+                f"{'it' if one else 'them'}, then try again: " + ", ".join(in_the_way) + ".")
+
+    async def _waiting_picks(self) -> list[str]:
+        """Full ids of the commits a stopped cherry-pick still has to copy
+        (sequencer/todo, without the one it stopped at). Ids that are not plain
+        hex, or that do not name a commit, are skipped."""
+        try:
+            todo = parsers.parse_sequencer_todo(self._paths["sequencer/todo"].read_text("utf-8", "replace"))
+        except OSError:
+            return []
+        here = await self.git("rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD", check=False)
+        current = here.text.strip() if here.returncode == 0 else None
+        waiting = []
+        for short in todo:
+            if not re.fullmatch(r"[0-9a-f]{4,64}", short):
+                continue
+            found = await self.git("rev-parse", "--verify", "-q", f"{short}^{{commit}}", check=False)
+            oid = found.text.strip()
+            if found.returncode == 0 and oid != current:
+                waiting.append(oid)
+        return waiting
+
     async def cherry_pick_preview(self, oids: list[str]) -> CherryPickPreview:
         """Dry run of `git cherry-pick <oids>` (oldest first) on HEAD.
 
@@ -2290,9 +2365,12 @@ class Repo(GObject.Object):
 
     async def cherry_pick(self, oids: list[str], record_origin: bool) -> bool:
         """`git cherry-pick [-x] <oids>` (oldest first). True: all applied. False:
-        stopped with conflicts, which the user resolves (then Continue or Abort)."""
+        stopped with conflicts, which the user resolves (then Continue or Abort).
+        Refused, with nothing done, when a file on disk that Git does not track is
+        where a commit writes (refuse_untracked_in_the_way)."""
         await self._single_parents(oids)
         await self._recheck()
+        await self.refuse_untracked_in_the_way(oids)
         try:
             result = await self.git(*cherry_pick_args(oids, record_origin), category=A, check=False)
             return result.returncode == 0 or await self._stopped_with_conflicts(result)
@@ -2302,8 +2380,10 @@ class Repo(GObject.Object):
     async def continue_cherry_pick(self) -> bool:
         """Commit the resolved commit and go on with the next ones. No editor is
         ever opened (core.editor=true keeps the message as it is). False: stopped
-        again, at a later commit."""
+        again, at a later commit. The commits still to copy are checked first, as
+        at the start: a file created meanwhile where they write is never replaced."""
         await self._recheck()
+        await self.refuse_untracked_in_the_way(await self._waiting_picks())
         try:
             result = await self.git("-c", "core.editor=true", "cherry-pick", "--continue",
                                     category=A, check=False)

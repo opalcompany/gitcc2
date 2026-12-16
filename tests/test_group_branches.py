@@ -492,13 +492,14 @@ def test_group_cherry_pick_refused_when_a_conflict_is_expected_anywhere(tmp_path
 
 
 def test_group_cherry_pick_failing_in_one_project_puts_every_project_back(tmp_path):
-    """The dry run is clean, but Git refuses in the second project (an untracked file
-    the copy would overwrite): the first project, already done, goes back to its
-    previous commit by itself (reset --merge), the third is never touched, nothing is
-    left in progress, and the error says where and why. The untracked file is kept."""
+    """The dry run is clean, but Git refuses in the second project (another Git
+    process holds its index lock; an untracked file in the way is refused before
+    anything runs since 2026-12-16, test_pick_untracked): the first project, already
+    done, goes back to its previous commit by itself (reset --merge), the third is
+    never touched, nothing is left in progress, and the error says where and why."""
     paths = [make_project(tmp_path, n) for n in ("app", "api", "web")]
     orders, heads = _picks_everywhere(paths)
-    (paths[1] / "picked.txt").write_text("my untracked file\n")
+    (paths[1] / ".git" / "index.lock").write_text("")
 
     async def scenario():
         group = await _group(paths)
@@ -509,7 +510,7 @@ def test_group_cherry_pick_failing_in_one_project_puts_every_project_back(tmp_pa
     error = run(scenario())
     assert [git(p, "rev-parse", "HEAD").strip() for p in paths] == [heads[p] for p in paths]
     assert error.project == "api" and error.undone == ["app"] and error.not_back == []
-    assert (paths[1] / "picked.txt").read_text() == "my untracked file\n"
+    assert not (paths[1] / "picked.txt").exists()
     assert not (paths[0] / "picked.txt").exists()
     assert not any((p / ".git" / "CHERRY_PICK_HEAD").exists() for p in paths)
 

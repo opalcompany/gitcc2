@@ -635,6 +635,13 @@ class GroupRepo(GObject.Object):
         verdict_now = group_pick_verdict(await self.cherry_pick_preview(orders), shorts, blocked)
         if not verdict_now.can_run:
             raise ValueError(f"Nothing was copied: {verdict_now.reason}")
+        # Files on disk Git does not track where the commits write (an ignored .env):
+        # every project checked before the first one runs (Repo.refuse_untracked_in_the_way).
+        for label in verdict_now.projects:
+            try:
+                await self.member(label).refuse_untracked_in_the_way(list(orders[label]))
+            except ValueError as exc:
+                raise ValueError(f"{label}: {exc}") from exc
         steps: list[tuple[Member, str]] = []
         copied = []
         try:
@@ -1005,7 +1012,8 @@ class GroupRepo(GObject.Object):
                 try:
                     await self.member(item.label).push(
                         plan.local, plan.remote, plan.remote_branch, plan.set_upstream,
-                        expected_urls=plan.urls, expected_tip=plan.tip, expected_remote_refs=plan.remote_refs)
+                        expected_urls=plan.urls, expected_urls_key=plan.urls_key, expected_tip=plan.tip,
+                        expected_remote_refs=plan.remote_refs)
                 except (GitError, ValueError) as exc:  # also PushChangedError: nothing was sent there
                     results.append(Result(item.label, Status.FAILED, explain(exc)))
                 else:

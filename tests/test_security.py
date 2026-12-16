@@ -821,6 +821,38 @@ def test_push_aborted_when_push_urls_changed(setup, tmp_path):
     assert git(elsewhere, "for-each-ref").strip() == ""
 
 
+def test_push_aborted_when_only_a_hidden_part_of_the_url_changed(setup):
+    """The URLs shown are redacted, so a change only in a hidden part (here the
+    password of an ssh URL) looks the same on screen: the push compares a
+    fingerprint of the URLs as git has them too (review 2026-12-16, low), and
+    nothing is pushed. The fingerprint carries none of the hidden text. The
+    server is never contacted (127.0.0.1:1)."""
+    async def scenario():
+        repo = await open_repo(setup.alice)
+        git(setup.alice, "remote", "set-url", "--push", "origin", "ssh://me:first@127.0.0.1:1/p.git")
+        shown, key = await repo.push_urls_and_key("origin")
+        git(setup.alice, "remote", "set-url", "--push", "origin", "ssh://me:second@127.0.0.1:1/p.git")
+        assert await repo.push_urls("origin") == shown  # the screen cannot tell them apart
+        with pytest.raises(PushChangedError) as raised:
+            await repo.push("main", "origin", "main", expected_urls=shown, expected_urls_key=key)
+        assert raised.value.urls == shown and raised.value.urls_key not in (None, key)
+        assert "first" not in key and "second" not in raised.value.urls_key
+
+    run(scenario())
+
+
+def test_push_url_fingerprint_travels_with_the_plan():
+    """The Push pages read the URLs with their fingerprint and the plan carries it
+    to the push (single and group), and Delete local and remote compares it too."""
+    assert plan_push(state()).with_urls(("/mnt/nas/p.git",), "k").urls_key == "k"
+    sources = dict(_sources())
+    assert "repo.push_urls_and_key(plan.remote)" in sources["widgets/push_page.py"]
+    assert "repo.push_urls_and_key(plan.remote)" in sources["git/group_push.py"]
+    assert "expected_urls_key=plan.urls_key" in sources["win/push.py"]
+    assert "expected_urls_key=plan.urls_key" in sources["git/group_repo.py"]
+    assert "key != plan.push_urls_key" in sources["git/repo.py"]
+
+
 def test_push_aborted_when_branch_moved(setup):
     """Only the commits the Push page listed go out: if the branch got a new commit
     after the list was made (e.g. from a terminal), the push does not run.

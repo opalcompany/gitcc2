@@ -113,13 +113,13 @@ class PushMixin:
             # The URLs and the commit shown are checked again right before pushing
             # (CLAUDE.md §3, data-flow guarantee).
             await self.repo.push(plan.local, plan.remote, plan.remote_branch, plan.set_upstream,
-                                 expected_urls=plan.urls, expected_tip=plan.tip,
-                                 expected_remote_refs=plan.remote_refs)
+                                 expected_urls=plan.urls, expected_urls_key=plan.urls_key,
+                                 expected_tip=plan.tip, expected_remote_refs=plan.remote_refs)
         except PushChangedError as exc:
             self.repo.request_refresh()  # the page lists the commits and URLs as they are now
             body = str(exc)
             if exc.urls:
-                self._push_page.show_changed_urls(plan.remote, exc.urls)
+                self._push_page.show_changed_urls(plan.remote, exc.urls, exc.urls_key)
                 body += f"\n\nPush URLs of {plan.remote} now:\n" + "\n".join(f"• {u}" for u in exc.urls)
             self._mark_outcome("failed")
             dialogs.inform(self, "Nothing was pushed", body)

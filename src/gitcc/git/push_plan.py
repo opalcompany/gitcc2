@@ -68,6 +68,9 @@ class PushPlan:
     set_upstream: bool = False  # push -u
     upstream: str | None = None  # current upstream of `local`, if any
     urls: tuple[str, ...] = ()  # every push URL of the remote, credentials redacted
+    # Their fingerprint with the hidden parts (Repo.push_urls_and_key), compared by the
+    # push right before it runs: a change in a redacted part is seen too.
+    urls_key: str | None = None
     behind: int = 0  # commits on the target that `local` does not have
     blocked: str | None = None  # why pushing is not possible now
     tip: str | None = None  # commit of `local` the Push page listed up to (set by the page)
@@ -105,13 +108,14 @@ class PushPlan:
     def needs_confirmation(self) -> bool:
         return self.other_branch or self.many_urls
 
-    def with_urls(self, urls: tuple[str, ...]) -> PushPlan:
+    def with_urls(self, urls: tuple[str, ...], key: str | None = None) -> PushPlan:
         """The same plan with the push URLs read by `git remote get-url --push --all`
-        (Repo.push_urls, redacted): they are what git really uses, after insteadOf /
-        pushInsteadOf rewrites. A blocked transport among them blocks the push."""
+        (Repo.push_urls_and_key, redacted, and their fingerprint `key`): they are what
+        git really uses, after insteadOf / pushInsteadOf rewrites. A blocked transport
+        among them blocks the push."""
         if self.blocked and self.blocked != _blocked_by_protocol(self.urls):
             return self  # blocked for another reason: unchanged
-        return replace(self, urls=urls, blocked=_blocked_by_protocol(urls))
+        return replace(self, urls=urls, urls_key=key, blocked=_blocked_by_protocol(urls))
 
     def args(self) -> list[str]:
         assert self.local and self.remote and self.remote_branch
