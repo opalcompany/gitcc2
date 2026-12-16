@@ -303,7 +303,11 @@ class BranchesPage(Adw.Bin):
     def show_merge(self, source: str, destination: str | None = None) -> None:
         """`source` preselected (a pull that could not fast-forward), into the
         current branch (M32: a destination chosen before is dropped), or into the
-        local branch `destination` (M34: merging back after a pack)."""
+        local branch `destination` (M34: merging back after a pack). Group mode:
+        the group's view (owner, 2026-12-16: the merge back in group mode)."""
+        if self._group is not None:
+            self._group_view.show_merge(source, destination)
+            return
         self._choose_destination(destination)
         self._fill_current()
         self._wanted_source = source

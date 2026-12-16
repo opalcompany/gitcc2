@@ -54,6 +54,7 @@ from gitcc.widgets.merge_choice import (
     table_rows,
 )
 from gitcc.widgets.merge_drawing import MergeDrawing
+from gitcc.widgets.merge_steps import StepView
 from gitcc.widgets.summaries import plural
 from gitcc.widgets.type_pills import fill_type_pills, type_pills_box
 from gitcc.widgets.wrap_box import WrapBox
@@ -90,12 +91,17 @@ class MergeWindow(Adw.Window):
         "chosen": (GObject.SignalFlags.RUN_FIRST, None, (object,)),  # the Option to run
     }
 
-    def __init__(self, main_window: Gtk.Window, m: MergeInput):
+    def __init__(self, main_window: Gtk.Window, m: MergeInput, step: StepView | None = None):
         super().__init__(modal=True, transient_for=main_window,
-                         title=f"Merge {m.source} into {m.current}{_in_projects(m)}")
+                         title=step.heading if step else f"Merge {m.source} into {m.current}{_in_projects(m)}")
         width, height = main_window.get_width(), main_window.get_height()
         self.set_default_size(max(900, int(width * 0.9)), max(600, int(height * 0.9)))
         self._input = m
+        # A later step of a merge ("Then merge back", merge_steps; owner 2026-12-16:
+        # it looked like the first window coming back): said above everything, and
+        # Cancel reads as skipping it. `_chosen`: closed by choosing a way.
+        self._step = step
+        self._chosen = False
         self._options: dict[Choice, Option] = {}
         self._choice: Choice | None = None
         self._checks: dict[Choice, Gtk.CheckButton] = {}
@@ -119,6 +125,11 @@ class MergeWindow(Adw.Window):
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=layout.GAP,
                        margin_start=layout.PAGE_MARGIN, margin_end=layout.PAGE_MARGIN,
                        margin_top=layout.GAP, margin_bottom=layout.GAP)
+        if step is not None:
+            said = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=layout.INNER)
+            said.append(Gtk.Label(label=step.heading, xalign=0, wrap=True, css_classes=["title-2"]))
+            said.append(dialogs.step_notes(step))
+            body.append(said)
         top = Gtk.Box(spacing=layout.PAGE_MARGIN)
         top.append(self._build_choices())
         top.append(self._build_pictures())
@@ -236,6 +247,12 @@ class MergeWindow(Adw.Window):
         return frame
 
     @property
+    def chosen(self) -> bool:
+        """Closed by choosing a way (False: cancelled, Esc, or closed; for a later
+        step of a merge, merge_steps, that step was skipped)."""
+        return self._chosen
+
+    @property
     def message(self) -> str:
         """The message of the commit the choice shown makes, stripped (a pack on the
         branch you are on: for Workspace and "Then commit"); "" without a field."""
@@ -268,7 +285,7 @@ class MergeWindow(Adw.Window):
                       margin_top=layout.GAP, margin_bottom=layout.GAP)
         self._reason = Gtk.Label(xalign=0, hexpand=True, wrap=True, css_classes=["dim-label"])
         bar.append(self._reason)
-        self._cancel = Gtk.Button(label="Cancel")
+        self._cancel = Gtk.Button(label=self._step.cancel if self._step else "Cancel")
         self._cancel.connect("clicked", lambda *_: self.close())
         bar.append(self._cancel)
         self._action = Gtk.Button(label="Merge")
@@ -534,5 +551,6 @@ class MergeWindow(Adw.Window):
         option = self._options.get(self._choice) if self._choice else None
         if option is None or not option.possible or (self._needs_message and not self.message):
             return
+        self._chosen = True  # closed by choosing: not a skipped step
         self.emit("chosen", option)  # the main window reads self.facts and self.message
         self.close()

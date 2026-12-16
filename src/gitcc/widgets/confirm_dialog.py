@@ -16,6 +16,7 @@ from gi.repository import Adw, Gtk, Pango
 from gitcc.widgets import dialogs, layout
 from gitcc.widgets.branch_style import Chip, Sentence, accessible_label
 from gitcc.widgets.confirm_text import Line, Ref, Summary
+from gitcc.widgets.merge_steps import StepView
 from gitcc.widgets.type_pills import fill_type_pills, type_pills_box
 
 GO = "go"  # the response id of the action
@@ -41,7 +42,9 @@ def _lines(lines: tuple[Line, ...]) -> Gtk.Widget:
 
 
 def show_summary(parent: Gtk.Widget, summary: Summary, on_confirm: Callable[[], object],
-                 on_cancel: Callable[[], object] | None = None) -> Adw.AlertDialog:
+                 on_cancel: Callable[[], object] | None = None,
+                 step: StepView | None = None) -> Adw.AlertDialog:
+    """`step`: a later step of a merge ("Then commit"; merge_steps, dialogs.choose)."""
     parts: list[Gtk.Widget] = []
     if summary.files:
         pills = type_pills_box()
@@ -55,4 +58,4 @@ def show_summary(parent: Gtk.Widget, summary: Summary, on_confirm: Callable[[], 
     return dialogs.choose(
         parent, summary.heading, "", [(GO, summary.action, Adw.ResponseAppearance.SUGGESTED)],
         lambda _id: on_confirm(), *parts,
-        default=GO if summary.proceed_by_default else "cancel", on_cancel=on_cancel, wide=True)
+        default=GO if summary.proceed_by_default else "cancel", on_cancel=on_cancel, wide=True, step=step)

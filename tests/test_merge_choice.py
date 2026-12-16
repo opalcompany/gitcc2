@@ -457,7 +457,8 @@ def test_pack_into_the_current_branch_offers_then_commit():
 def test_merge_elsewhere_offers_then_switch():
     """Owner, 2026-12-16: after merging into a branch you are not on, "Then switch
     to <it>", and the Push page after it; grey with why with uncommitted changes
-    (a switch would carry them) or in group mode (the bar switches the group)."""
+    (a switch would carry them). Group mode offers it too since 2026-12-16 (every
+    project switches, all or nothing)."""
     from gitcc.widgets.merge_choice import Then, offered, table_rows
 
     away = elsewhere(comparison(("t1",), ("y1",)), preview())
@@ -471,7 +472,10 @@ def test_merge_elsewhere_offers_then_switch():
     assert "uncommitted changes in 1 file" in tick.why_not
     assert offered(table_rows(dirty, by_choice(dirty)[Choice.TIE]), {Then.SWITCH}) == frozenset()
     group = replace(away, group=GroupFacts(2, (), ("app", "lib"), ()))
-    assert "from the bar at the top" in table_rows(group, by_choice(group)[Choice.TIE])[1].tick(Then.SWITCH).why_not
+    assert table_rows(group, by_choice(group)[Choice.TIE])[1].tick(Then.SWITCH).why_not is None
+    dirty_group = replace(group, dirty=3)
+    assert "uncommitted changes in 3 files" in table_rows(
+        dirty_group, by_choice(dirty_group)[Choice.TIE])[1].tick(Then.SWITCH).why_not
 
 
 def test_squash_from_the_branch_you_are_on_offers_switch_and_delete():
@@ -515,22 +519,23 @@ def test_then_ticks_only_open_their_own_dialogs_after_success():
     only through the usual Delete branch… dialog: the window never pushes or
     deletes by itself."""
     chosen = method_body("_on_merge_chosen")
-    assert "after = (lambda: self._after_merge(facts, then, message)) if then else None" in chosen
-    after = method_body("_after_merge")
-    assert 'self._stack.set_visible_child_name("push")' in after
-    assert "self._run(self._confirm_delete_branch(source))" in after
-    assert "self._run(self._switch_after_merge(facts, then))" in after
-    assert "push(" not in after and "delete_branch(" not in after.replace("_confirm_delete_branch(", "")
-    # "Then commit": the usual summary, with the status read first; the delete only
-    # after the commit succeeded.
-    assert "self._confirm_commit(message, False, then=after, fresh=True)" in after
+    assert "after = (lambda: self._after_merge(facts, option, then, message)) if then else None" in chosen
+    # One step after the other (merge_steps, owner 2026-12-16), each only after the
+    # one before went through.
+    step = method_body("_merge_step")
+    assert 'self._stack.set_visible_child_name("push")' in step
+    assert "self._run(self._confirm_delete_branch(facts.source, view, after=next_step))" in step
+    assert "self._run(self._switch_after_merge(facts), then=next_step)" in step
+    assert "push(" not in step and "delete_branch(" not in step.replace("_confirm_delete_branch(", "")
+    # "Then commit": the usual summary, with the status read first; what follows
+    # only after the commit succeeded.
+    assert "self._confirm_commit(message, False, then=next_step, fresh=True, step=view)" in step
     # Switch first: uncommitted changes looked at again right before (a switch
-    # would carry them), then only the usual dialog and the Push page.
+    # would carry them); what follows only when it switched.
     both = method_body("_switch_after_merge")
     assert "state = await repo.refresh()" in both
     assert 'if (state.head.head or "a detached HEAD") != facts.on or dirty:' in both
-    assert both.index("await self._switch(facts.current)") < both.index("await self._confirm_delete_branch(")
-    assert both.index("await self._switch(facts.current)") < both.index('set_visible_child_name("push")')
+    assert "return False" in both and both.rstrip().endswith("return True")
     assert "delete_branch(" not in both.replace("_confirm_delete_branch(", "")
 
 

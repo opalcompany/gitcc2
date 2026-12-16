@@ -23,7 +23,8 @@ from gitcc.git.sensitive import is_folder_pathspec, plan_folder_staging, sensiti
 from gitcc.widgets import background, dialogs, summaries
 from gitcc.widgets.action_gate import ActionKind
 from gitcc.widgets.confirm_dialog import show_summary
-from gitcc.widgets.confirm_text import commit_summary
+from gitcc.widgets.confirm_text import commit_summary, group_commit_summary
+from gitcc.widgets.merge_steps import StepView
 from gitcc.widgets.ignore_dialog import (
     show_ignore_dialog,
     show_ignore_files_dialog,
@@ -37,21 +38,46 @@ class CommitMixin:
 
     # -- commit and undo ----------------------------------------------------------------
 
-    def _confirm_commit(self, message: str, amend: bool, then=None, fresh: bool = False) -> None:
+    def _confirm_commit(self, message: str, amend: bool, then=None, fresh: bool = False,
+                        step: StepView | None = None) -> None:
         """"Commit n files": the summary first (owner, 2026-12-15; confirm_text.
         commit_summary): files by type, identity, message, what an amend replaces,
-        sensitive files among every staged file. Group mode: its own flow, unchanged
-        for now. `then`: runs after a commit that succeeded ("Merge…" window, "Then
+        sensitive files among every staged file. Group mode the same (owner,
+        2026-12-16: the group gaps; confirm_text.group_commit_summary), every project
+        at once. `then`: runs after a commit that succeeded ("Merge…" window, "Then
         commit" with "Then delete"); `fresh`: the status is read first (right after
-        a pack, the state may not show its staged files yet)."""
+        a pack, the state may not show its staged files yet). `step`: "Then commit"
+        as a later step of a merge (merge_steps): skipped, the message goes to the
+        Workspace page's box and a toast says it, with a button to go there."""
         if self._group is not None:
-            self._run(lambda: self._commit(message, amend), then=then)
+            background.start(self._summarize_group_commit(self._group, message, then, fresh, step))
             return
         if self.repo is not None and self.repo.state is not None:
-            background.start(self._summarize_commit(self.repo, message, amend, then, fresh))
+            background.start(self._summarize_commit(self.repo, message, amend, then, fresh, step))
+
+    def _commit_step_skipped(self, message: str, step: StepView) -> None:
+        self._workspace_page.restore_message(message)
+        self.toast(step.skipped, "Workspace", "win.page::workspace")
+
+    async def _summarize_group_commit(self, group: GroupRepo, message: str, then=None, fresh: bool = False,
+                                      step: StepView | None = None) -> None:
+        """The group commit's summary (§4.15: like one repository): files by type of
+        every project, the group's branch and identity, each project's count, the
+        sensitive files check on every staged file, the projects whose identity
+        gitcc writes first (rule F, a warning here)."""
+        state = await group.refresh() if fresh else group.state
+        if self._group is not group or state is None:
+            return  # group mode changed meanwhile
+        mismatched = tuple(group.identity_mismatches())
+        summary = group_commit_summary(state, group.labels, message, config.current().sensitive_patterns(),
+                                       list(mismatched), group.identity)
+        skipped = (lambda: self._commit_step_skipped(message, step)) if step is not None else None
+        show_summary(self, summary,
+                     lambda: self._run(lambda: self._group_commit(group, message, confirmed=mismatched), then=then),
+                     on_cancel=skipped, step=step)
 
     async def _summarize_commit(self, repo: Repo, message: str, amend: bool, then=None,
-                                fresh: bool = False) -> None:
+                                fresh: bool = False, step: StepView | None = None) -> None:
         if fresh:
             await repo.refresh()
         last = None
@@ -64,7 +90,9 @@ class CommitMixin:
         if repo is not self.repo or repo.state is None:
             return  # another repository was opened meanwhile
         summary = commit_summary(repo.state, message, amend, last, config.current().sensitive_patterns())
-        show_summary(self, summary, lambda: self._run(lambda: self._commit(message, amend), then=then))
+        skipped = (lambda: self._commit_step_skipped(message, step)) if step is not None else None
+        show_summary(self, summary, lambda: self._run(lambda: self._commit(message, amend), then=then),
+                     on_cancel=skipped, step=step)
 
     async def _commit(self, message: str, amend: bool) -> bool:
         """True when the commit was made (for what follows it, `_run(then=)`)."""
@@ -94,13 +122,15 @@ class CommitMixin:
             self.toast(text)
         return True
 
-    async def _group_commit(self, group: GroupRepo, message: str) -> bool:
+    async def _group_commit(self, group: GroupRepo, message: str, confirmed: tuple[str, ...] = ()) -> bool:
         """Group commit (M16): one warning for projects whose identity is not the
         group's (F), then GroupRepo.commit (it checks every project first: nothing
         runs anywhere if one fails the check). A failure half way is shown per project
-        with Retry failed, which reuses the same Group-Commit id; nothing is undone."""
+        with Retry failed, which reuses the same Group-Commit id; nothing is undone.
+        `confirmed`: the projects the summary named for it (group_commit_summary
+        warns of the identity); any other one, or a retry, asks here."""
         mismatched = group.identity_mismatches()
-        if mismatched and not await self._confirm_group_identity(group, mismatched):
+        if set(mismatched) - set(confirmed) and not await self._confirm_group_identity(group, mismatched):
             return False
         pending = self._pending_group_commit
         retry_id = pending[1] if pending is not None and pending[0] == message else None

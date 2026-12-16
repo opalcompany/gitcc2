@@ -224,10 +224,15 @@ class GroupBranchesView(Gtk.Box):
     def select_source(self, name: str) -> None:
         """A group pull that diverged: `name` into the group's branch (M32: a
         destination chosen before is dropped)."""
-        self._choose_destination(None)
+        self.show_merge(name)
+
+    def show_merge(self, source: str, destination: str | None = None) -> None:
+        """`source` into `destination` in every project (None: the group's branch);
+        M34 in group mode (owner, 2026-12-16): the merge back after a pack."""
+        self._choose_destination(destination)
         self._fill_dropdowns()
-        if name in self._sources:
-            self._source.set_selected(self._sources.index(name))  # loads it (_on_source_selected)
+        if source in self._sources:
+            self._source.set_selected(self._sources.index(source))  # loads it (_on_source_selected)
 
     def update(self) -> None:
         """After every refresh of any project."""

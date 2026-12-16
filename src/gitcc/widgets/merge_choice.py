@@ -730,9 +730,8 @@ def pack_message(m: MergeInput) -> str:
 
 def _no_switch(m: MergeInput, then: str) -> str | None:
     """Why gitcc cannot switch to the destination after the merge (None: it can):
-    group mode switches from the bar; uncommitted changes would be carried along."""
-    if m.group is not None:
-        return f"In group mode: switch the group to {m.current} from the bar at the top, then {then}."
+    uncommitted changes would be carried along. Group mode too (owner, 2026-12-16:
+    the group gaps): every project switches, all or nothing, as from the bar."""
     if m.dirty:
         return (f"{m.on} has uncommitted changes in {plural(m.dirty, 'file')}: switching would carry them "
                 f"to {m.current}. Commit or discard them first.")
@@ -770,15 +769,13 @@ def _bring_back(m: MergeInput, option: Option) -> Tick | None:
     """M34 (owner, 2026-12-16): after a pack of a local branch, "Then merge <to> back
     into <from>…": the "Merge…" window again, for that pair (its dry run and its
     summary; nothing runs from here), so <from> keeps its own commits and its next
-    pack brings only what is new. Never with deleting <from>."""
+    pack brings only what is new. Never with deleting <from>. Group mode too
+    (owner, 2026-12-16: the group gaps): the group's "Merge…" window, every project."""
     src, cur = m.source, m.current
     if option.choice is not Choice.PACK or m.source_kind is not BranchKind.LOCAL:
         return None
     label = f"Then merge {cur} back into {src}…"
     exclusive = dict(not_with=DELETES, not_with_why=f"Not together with deleting {src}.")
-    if m.group is not None:
-        return Tick(Then.BRING_BACK, label, f"In group mode: on the Branches page, choose {src} on the right "
-                                            f"and {cur} on the left, then Merge….", **exclusive)
     if _staged_only(m, option):
         return Tick(Then.BRING_BACK, label, needs=Then.COMMIT,
                     needs_why="Only with \"Then commit\": the pack must be a commit first.", **exclusive)

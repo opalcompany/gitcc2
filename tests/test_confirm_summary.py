@@ -227,8 +227,8 @@ def test_pull_that_cannot_fast_forward_opens_the_merge_window():
 
 def test_commit_goes_through_the_summary():
     """The Commit button shows the summary first; the commit runs only from its
-    action (group mode keeps its own flow for now)."""
+    action (group mode too since 2026-12-16: test_group_summaries)."""
     window = (SRC / "window.py").read_text(encoding="utf-8")
     assert '"commit-requested", lambda _p, message, amend: self._confirm_commit(message, amend)' in window
     body = method_body("_summarize_commit")
-    assert "show_summary(self, summary, lambda: self._run(lambda: self._commit(message, amend), then=then))" in body
+    assert "show_summary(self, summary, lambda: self._run(lambda: self._commit(message, amend), then=then)," in body

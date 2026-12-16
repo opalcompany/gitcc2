@@ -14,7 +14,7 @@ With a warning the dialog's default answer is Cancel; without one, Enter proceed
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from gitcc.git.models import FileChange, RepoState
 from gitcc.git.push_plan import PushPlan
@@ -117,6 +117,60 @@ def commit_summary(state: RepoState, message: str, amend: bool, last: tuple[str,
                    tuple(notes), tuple(lists))
 
 
+def _project_of(path: str) -> tuple[str, str]:
+    """("app", "src/a.py") for the group path "app/src/a.py": project labels never
+    contain "/" (group_repo.check_labels)."""
+    label, _sep, rest = path.partition("/")
+    return label, rest
+
+
+def group_commit_summary(state: RepoState, labels: list[str], message: str, patterns: list[str] | None,
+                         mismatched: list[str], identity: tuple[str, str] | None) -> Summary:
+    """Before the group commit (owner, 2026-12-16: the group gaps; §4.15, the group
+    behaves like one repository): the single commit's summary for every project at
+    once, one commit per project. `state`: the group's combined state (paths
+    "project/path"); `mismatched`: projects whose identity is not the group's
+    (rule F: gitcc writes the group's there first; a warning here, no dialog of its
+    own). The sensitive files check covers every staged file of every project,
+    matched on the path inside its project, listed as "project/path"."""
+    staged = tuple(c for c in state.status.changes if c.has_staged) + tuple(state.staged_hidden)
+    counts: dict[str, int] = {}
+    for change in staged:
+        label = _project_of(change.path)[0]
+        counts[label] = counts.get(label, 0) + 1
+    projects = [label for label in labels if label in counts]
+    where = plural(len(projects), "project")
+    branch = state.head.head
+    subject = message.strip().splitlines()[0] if message.strip() else ""
+    who = f"{identity[0]} <{identity[1]}> (the group's)" if identity else "not set"
+    lines = [_chips("Branch", "every project on", Ref(branch or "", BranchKind.CURRENT)) if branch
+             else Line("Branch", "the projects are not on one branch"),
+             Line("As", who), Line("Message", subject),
+             Line("Projects", ", ".join(f"{label} · {plural(counts[label], 'file')}" for label in projects))]
+    warnings: list[str] = []
+    lists: list[tuple[str, tuple[str, ...]]] = []
+    if mismatched:
+        them = "it" if len(mismatched) == 1 else "them"
+        warnings.append(f"{join_names(mismatched)} {'has' if len(mismatched) == 1 else 'have'} another identity: "
+                        f"gitcc writes the group's into {them} (git config --local user.name and user.email; "
+                        "your global configuration does not change), then commits.")
+    if patterns is not None:
+        risky = sorted(c.path for c in staged if sensitive_paths([_project_of(c.path)[1]], patterns))
+        if risky:
+            warnings.append(f"{plural(len(risky), 'file')} may hold passwords or keys (safety.sensitive_patterns): "
+                            "once committed, the content is in the history, also if a later commit deletes it.")
+            lists.append(("May hold secrets", tuple(risky)))
+    notes = ["One commit per project, the same message, tied together by a Group-Commit line (Undo takes "
+             "them all back)."]
+    left = sum(1 for c in state.status.changes
+               if (c.kind in ("ordinary", "renamed", "copied") and c.worktree != ".") or c.kind == "untracked")
+    if left:
+        notes.append(f"{plural(left, 'file')} with changes not staged {'stays' if left == 1 else 'stay'} "
+                     "out of this commit.")
+    return Summary(f"Commit {plural(len(staged), 'file')} in {where}?", f"Commit in {where}", staged,
+                   tuple(lines), tuple(warnings), tuple(notes), tuple(lists))
+
+
 def push_summary(plan: PushPlan, count: int, truncated: bool, files: tuple[FileChange, ...],
                  people: tuple[tuple[str, str], ...] | None, my_email: str | None,
                  also_on: tuple[str, ...]) -> Summary:
@@ -167,3 +221,78 @@ def push_summary(plan: PushPlan, count: int, truncated: bool, files: tuple[FileC
     if also_on:
         notes.append(f"{plan.local} is also on {join_names(list(also_on))}: this push goes to {plan.remote} only.")
     return Summary(heading, "Push", files, tuple(lines), tuple(warnings), tuple(notes))
+
+
+@dataclass(frozen=True)
+class ProjectOut:
+    """One project of a group push, as its summary needs it: the plan (branch, target,
+    every push URL), the outgoing commits counted, their files (paths inside the
+    project) and the (name, email) they carry (None: could not be read)."""
+    label: str
+    plan: PushPlan
+    count: int
+    truncated: bool
+    files: tuple[FileChange, ...]
+    people: tuple[tuple[str, str], ...] | None
+
+
+def group_push_summary(projects: list[ProjectOut], skipped: list[tuple[str, str]],
+                       my_email: str | None) -> Summary:
+    """Before the group push (owner, 2026-12-16: the group gaps; §4.15, like one
+    repository): push_summary for every project at once. The files of every project
+    by type ("project/path"), each project's branch → remote branch with every push
+    URL (CLAUDE.md §3), who the commits name; a target that is not the upstream,
+    several push URLs, names that cannot be read, emails other than the identity's
+    and a remote branch ahead are warnings naming the project. The sensitive files
+    and new push URLs come first, as dialogs of their own (as for one repository).
+    `skipped`: (project, why) of those not pushed."""
+    total = sum(p.count for p in projects)
+    commits = f"more than {total} commits" if any(p.truncated for p in projects) else plural(total, "commit")
+    where = plural(len(projects), "project")
+    files = tuple(replace(f, path=f"{p.label}/{f.path}", orig_path=f"{p.label}/{f.orig_path}" if f.orig_path else None)
+                  for p in projects for f in p.files)
+    lines: list[Line] = []
+    locals_ = {p.plan.local for p in projects}
+    if len(locals_) == 1:
+        lines.append(_chips("From", "local branch", Ref(next(iter(locals_)) or "", BranchKind.CURRENT),
+                            "in every project"))
+    warnings: list[str] = []
+    notes = ["One push per project, never forced. Each is checked again right before it runs (push URLs, branch "
+             "tip, remote branches): a project that changed is not pushed, the others go on."]
+    people: list[tuple[str, str]] = []
+    for p in projects:
+        plan, target = p.plan, p.plan.target or ""
+        count = f"more than {p.count} commits" if p.truncated else plural(p.count, "commit")
+        lines.append(_chips(p.label, Ref(plan.local or "", BranchKind.CURRENT), "→", Ref(target, BranchKind.REMOTE),
+                            *(() if plan.exists else ("(a new branch there)",)), f"· {count}"))
+        urls = plan.urls or ("(no push URL configured)",)
+        lines += [Line("At" if i == 0 else "", url, mono=True) for i, url in enumerate(urls)]
+        if plan.other_branch:
+            tracks = f"it tracks {plan.upstream}" if plan.upstream else "it has no upstream"
+            warnings.append(f"{p.label}: {target} is not the upstream of {plan.local} ({tracks}).")
+        if plan.many_urls:
+            warnings.append(f"{p.label}: {plan.remote} has {len(plan.urls)} push URLs. Git sends to them one after "
+                            "the other; if one fails, the ones before it already have the commits.")
+        if plan.behind:
+            warnings.append(f"{p.label}: {target} has {plural(plan.behind, 'commit')} you do not have: Git will "
+                            "refuse that push until you pull.")
+        if p.people is None:
+            warnings.append(f"{p.label}: gitcc could not read the names and emails the commits carry; the push "
+                            "publishes them.")
+        people += [who for who in p.people or () if who not in people]
+        history = sum(1 for f in p.files if f.kind == "history")
+        if history:
+            notes.append(f"{p.label}: {plural(history, 'file')} marked H {'is' if history == 1 else 'are'} not in "
+                         "the final state but inside the commits: the push sends them too.")
+        if plan.set_upstream:
+            notes.append(f"{p.label}: after the push, {target} becomes the upstream of {plan.local}.")
+    if people:
+        lines.append(Line("Commits by", ", ".join(f"{name} <{email}>" for name, email in people)))
+    others = [f"{name} <{email}>" for name, email in people if my_email and email.lower() != my_email.lower()]
+    if others:
+        warnings.append(f"The commits carry {'another email' if len(others) == 1 else 'other emails'} than the "
+                        f"group's ({my_email}): {', '.join(others)}. The push publishes "
+                        f"{'it' if len(others) == 1 else 'them'}.")
+    lists = (("Not pushed", tuple(f"{label}: {why}" for label, why in skipped)),) if skipped else ()
+    return Summary(f"Push {commits} in {where}?", f"Push to {where}", files, tuple(lines), tuple(warnings),
+                   tuple(notes), lists)

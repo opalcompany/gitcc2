@@ -7,8 +7,6 @@ window.py (refactoring R4): the data-flow guarantee depends on this file.
 
 from __future__ import annotations
 
-from gi.repository import Adw
-
 from gitcc import config
 from gitcc.git import repo_set
 from gitcc.git.group_repo import GroupRepo
@@ -19,7 +17,7 @@ from gitcc.git.runner import GitError
 from gitcc.git.sensitive import sensitive_paths
 from gitcc.widgets import background, dialogs, summaries
 from gitcc.widgets.confirm_dialog import show_summary
-from gitcc.widgets.confirm_text import push_summary
+from gitcc.widgets.confirm_text import ProjectOut, group_push_summary, push_summary
 from gitcc.widgets.upstream_text import also_on
 
 
@@ -153,45 +151,84 @@ class PushMixin:
     # -- linked group -------------------------------------------------------------------
 
     def _on_group_push_requested(self, _page, items: list) -> None:
-        """Group push (M17): one confirmation for the whole push, one section per
-        project (branch → remote branch, commits, every push URL), with what needs
-        attention first and marked: files that may hold secrets, new destinations,
-        several push URLs, a target that is not the upstream. Then GroupRepo.push,
-        where each project's checks run again right before its push."""
+        """Group push (M17), in the order of a single push (owner, 2026-12-16: the
+        group gaps; §4.15, like one repository): first the sensitive files check on
+        every path any project's commits send ("project/path", H files marked), then
+        the new push URLs of any project, then the summary of the whole push
+        (_confirm_group_push). Then GroupRepo.push, where each project's checks run
+        again right before its push."""
         group = self._group
         pushing = [i for i in items if i.will_push]
         if group is None or not pushing:
             self._group_push_page.set_busy(False)
             return
         patterns = config.current().sensitive_patterns()
-        attention: list = []
-        sections: list = []
+        shown: list = []
         for item in pushing:
+            risky = sensitive_paths(item.plan.sent_paths, patterns) if patterns is not None else []
+            later = set(item.plan.history_only)
+            shown += [(f"{item.label}/{p}", "H · inside the commits") if p in later else f"{item.label}/{p}"
+                      for p in risky]
+        if not shown:
+            self._check_group_destinations(group, items)
+            return
+        dialogs.confirm(
+            self, "The commits contain files that may hold secrets",
+            (f"{summaries.plural(len(shown), 'file')} inside the commits to push "
+             f"{'has' if len(shown) == 1 else 'have'} a name often used for passwords or keys. "
+             f"The push sends {'its' if len(shown) == 1 else 'their'} content, also for files that a "
+             "later commit deletes."),
+            ("push", "Push anyway"), lambda: self._check_group_destinations(group, items),
+            dialogs.item_list(shown), dialogs.explanation(
+                "Names are checked against safety.sensitive_patterns in the configuration file "
+                "(.env, SSH keys, *.pem, *.key, …).", "Details"),
+            on_cancel=lambda: self._group_push_page.set_busy(False))
+
+    def _check_group_destinations(self, group: GroupRepo, items: list) -> None:
+        """Push URLs that the last push from gitcc to that remote did not have, in any
+        project, confirmed first (push_plan.new_destinations), as for one repository."""
+        new: list = []
+        known_all: list = []
+        for item in (i for i in items if i.will_push):
             plan = item.plan
-            repo = group.member(item.label)
-            known = self.settings.known_push_urls(repo.root, plan.remote)
-            new = new_destinations(known, plan.urls)
-            risky = sensitive_paths(plan.sent_paths, patterns) if patterns else []
-            later = set(plan.history_only)
-            attention += [(f"{item.label}/{p}", "H · may hold secrets" if p in later else "may hold secrets")
-                          for p in risky]
-            attention += [(f"{item.label}: {u}", "new push URL") for u in new]
-            if plan.many_urls:
-                attention.append((f"{item.label}: {plan.remote} has {len(plan.urls)} push URLs", "all of them"))
-            if plan.other_branch:
-                tracks = f"tracks {plan.upstream}" if plan.upstream else "has no upstream"
-                attention.append((f"{item.label}: {plan.target} is not the upstream ({plan.local} {tracks})",
-                                  "other branch"))
-            urls = [(u, "new") if u in new else u for u in plan.urls] or ["(no URL configured)"]
-            sections.append(dialogs.titled_list(f"{item.label} · {plan.local} → {item.status}", urls))
+            known = self.settings.known_push_urls(group.member(item.label).root, plan.remote)
+            fresh = new_destinations(known, plan.urls)
+            if fresh:
+                new += [(f"{item.label}: {u}", "new") if u in fresh else f"{item.label}: {u}" for u in plan.urls]
+                known_all += [f"{item.label}: {u}" for u in known or ()] or [f"{item.label}: (none)"]
+        if not new:
+            self._confirm_group_push(group, items)
+            return
+        dialogs.confirm(
+            self, "Some projects point somewhere new",
+            ("Since your last push from gitcc, push URLs changed in these projects. If you did not "
+             "change them yourself, someone or something else did: check before sending anything there."),
+            ("push", "Push to the new URLs"), lambda: self._confirm_group_push(group, items),
+            dialogs.titled_list("This push would go to", new),
+            dialogs.titled_list("Your last push went to", known_all),
+            on_cancel=lambda: self._group_push_page.set_busy(False))
+
+    def _confirm_group_push(self, group: GroupRepo, items: list) -> None:
+        """The group push summary, every time (confirm_text.group_push_summary)."""
+        background.start(self._summarize_group_push(group, items))
+
+    async def _summarize_group_push(self, group: GroupRepo, items: list) -> None:
+        projects: list[ProjectOut] = []
+        for item in (i for i in items if i.will_push):
+            out = item.outgoing
+            people: tuple[tuple[str, str], ...] | None = ()
+            try:
+                people = await group.member(item.label).commit_people(out.revs) if out is not None else ()
+            except GitError:
+                people = None  # said as a warning: the names were not checked
+            files = out.changes.files if out is not None and out.changes is not None else ()
+            projects.append(ProjectOut(item.label, item.plan, item.count, bool(out and out.truncated), files,
+                                       people))
+        if self._group is not group:
+            self._group_push_page.set_busy(False)
+            return
         skipped = [(i.label, i.status) for i in items if not i.will_push]
-        commits = sum(i.count for i in pushing)
-        parts = []
-        if attention:
-            parts.append(dialogs.titled_list(f"Check these first · {len(attention)}", attention))
-        parts += sections
-        if skipped:
-            parts.append(dialogs.titled_list(f"Not pushed · {len(skipped)}", skipped, monospace=False))
+        summary = group_push_summary(projects, skipped, group.identity[1] if group.identity else None)
 
         def push() -> None:
             if self._group is group:
@@ -199,15 +236,7 @@ class PushMixin:
             else:
                 self._group_push_page.set_busy(False)
 
-        # Nothing to check first: the push is the default (Enter).
-        dialogs.confirm(
-            self, f"Push {summaries.plural(commits, 'commit')} in {summaries.plural(len(pushing), 'project')}?",
-            ("One push per project, never forced. Each is checked again right before it runs "
-             "(push URLs, branch tip, remote branches): a project that changed is not pushed, "
-             "the others go on."),
-            ("push", f"Push to {summaries.plural(len(pushing), 'project')}"), push, dialogs.stack(*parts),
-            appearance=Adw.ResponseAppearance.DESTRUCTIVE if attention else Adw.ResponseAppearance.SUGGESTED,
-            default_action=not attention, on_cancel=lambda: self._group_push_page.set_busy(False))
+        show_summary(self, summary, push, on_cancel=lambda: self._group_push_page.set_busy(False))
 
     async def _group_push(self, group: GroupRepo, items: list) -> None:
         try:

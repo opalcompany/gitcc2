@@ -15,6 +15,7 @@ from pathlib import Path
 from gi.repository import Adw, Gio, GLib, Gtk, Pango
 
 from gitcc.widgets import layout
+from gitcc.widgets.merge_steps import StepView
 
 LIST_HEIGHT = 240  # the list scrolls above this
 
@@ -111,6 +112,18 @@ def note(text: str, warning: bool = False) -> Gtk.Widget:
     return box
 
 
+def step_notes(step: StepView) -> Gtk.Widget:
+    """A later step of a merge (merge_steps): what is done already, in the accent
+    color with its check mark, then why this step (the "Merge…" window and every
+    dialog that `choose` shows with `step`)."""
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    box.append(Gtk.Label(label=step.done, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
+                         css_classes=["accent"]))
+    if step.why:
+        box.append(Gtk.Label(label=step.why, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR))
+    return box
+
+
 def stack(*parts: Gtk.Widget | None) -> Gtk.Widget:
     """The parts, top to bottom, for Adw.AlertDialog.set_extra_child."""
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -138,13 +151,21 @@ Action = tuple[str, str, Adw.ResponseAppearance]  # response id, label, look
 def choose(parent: Gtk.Widget, heading: str, body: str, actions: Sequence[Action],
            on_choice: Callable[[str], object], *parts: Gtk.Widget | None,
            default: str = "cancel", on_cancel: Callable[[], object] | None = None,
-           cancel_label: str = "Cancel", wide: bool = False) -> Adw.AlertDialog:
+           cancel_label: str = "Cancel", wide: bool = False,
+           step: StepView | None = None) -> Adw.AlertDialog:
     """Cancel, then the `actions` in their order. Cancel is the close response (Esc)
     and the default unless `default` names an action. `on_choice` gets the chosen
     action's id; `on_cancel` runs for every other answer (Cancel, Esc).
     `cancel_label` words Cancel as what it keeps ("Keep them off"). `wide`: the
     parts get layout.WIDE_DIALOG px (less in a narrow window), for long lines such
-    as commits and commands (libadwaita 1.5 has no prefer-wide-layout)."""
+    as commits and commands (libadwaita 1.5 has no prefer-wide-layout).
+    `step`: a later step of a merge (merge_steps, owner 2026-12-16): "Step n of m"
+    as heading, the dialog's own heading opens the body, what is done comes first,
+    Cancel reads "Skip this step" or "Stop here"."""
+    if step is not None:
+        body = f"{heading}\n{body}" if body else heading
+        heading, cancel_label = step.heading, step.cancel
+        parts = (step_notes(step), *parts)
     dialog = Adw.AlertDialog(heading=heading, body=body)
     shown = [p for p in parts if p is not None]
     if shown:

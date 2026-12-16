@@ -211,25 +211,22 @@ def test_security_confirmations_use_the_helpers():
     """The §3 confirmations (files from another folder, programs, Hooks and LFS, https,
     sensitive files when staging a folder and when pushing, new push URLs, push to
     another branch or several URLs, group push) go through dialogs.confirm / choose /
-    ask, so Esc always keeps things as they are. Only the group push makes its action
-    the default, and only when nothing needs attention (as before the refactoring R1d
-    step 2b round 2, 2026-12-07); the switches keep their "Keep them off" wording.
-    Push to another branch or several URLs are warnings of the push summary since
-    2026-12-15 (test_confirm_summary): the summary goes through dialogs.choose and
-    proceeds by default only without a warning."""
+    ask, so Esc always keeps things as they are, and none makes its action the
+    default; the switches keep their "Keep them off" wording. Push to another branch
+    or several URLs are warnings of the push summary since 2026-12-15
+    (test_confirm_summary): the summary goes through dialogs.choose and proceeds by
+    default only without a warning. The group push has the same order since
+    2026-12-16 (sensitive files, new push URLs, then its summary)."""
     import re
     method = method_body
     for name in ("_confirm_worktree_elsewhere", "_review_programs", "_review_hooks", "_review_https",
                  "_stage_folders", "_on_push_requested", "_check_destinations",
-                 "_on_group_push_requested"):
+                 "_on_group_push_requested", "_check_group_destinations"):
         body = method(name)
         assert "Adw.AlertDialog(" not in body, name
         assert re.search(r"dialogs\.(confirm|choose|ask)\(", body), name
         assert "default=" not in body, name
-        if name == "_on_group_push_requested":
-            assert "default_action=not attention" in body
-        else:
-            assert "default_action" not in body, name
+        assert "default_action" not in body, name
     assert 'cancel_label="Keep them off"' in method("_review_programs")
     assert 'cancel_label="Keep them off"' in method("_review_hooks")
     assert 'cancel_label="Keep it off"' in method("_review_https")

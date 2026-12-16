@@ -144,7 +144,8 @@ def test_merge_back_tick_after_a_pack_never_with_delete():
     """After a pack of a local branch, "Then merge develop back into
     develop_local…" (it opens the Merge… window again for that pair); ticking it
     greys the delete and the other way round; after a pack into the branch you
-    are on it needs "Then commit"; in group mode grey with where to do it."""
+    are on it needs "Then commit"; group mode offers it too since 2026-12-16 (the
+    group's Merge… window for that pair)."""
     from dataclasses import replace
     from gitcc.widgets.merge_choice import GroupFacts, offered
 
@@ -163,7 +164,7 @@ def test_merge_back_tick_after_a_pack_never_with_delete():
     tick = table_rows(here, _pack(here))[0].tick(Then.BRING_BACK)
     assert tick.needs is Then.COMMIT
     group = replace(m, group=GroupFacts(2, (), ("app", "lib"), ()))
-    assert "Branches page" in table_rows(group, _pack(group))[0].tick(Then.BRING_BACK).why_not
+    assert table_rows(group, _pack(group))[0].tick(Then.BRING_BACK).why_not is None
     tie = next(o for o in options(m) if o.choice is Choice.TIE)
     assert table_rows(m, tie)[0].tick(Then.BRING_BACK) is None  # only after a pack
 
@@ -175,12 +176,10 @@ def test_merge_back_only_opens_the_merge_window_for_that_pair():
     Merge… window opens (dry run, summary, the user's choice)."""
     bring = method_body("_bring_back")
     assert "self._branches_page.show_merge(packed_into, source)" in bring
-    assert "self._open_merge_window()" in bring and "merge(" not in bring.replace("show_merge(", "").replace(
-        "_open_merge_window(", "")
-    after = method_body("_after_merge")
-    assert "after = lambda: self._bring_back(facts.current, source)" in after
-    assert "self._bring_back(facts.current, source)" in after
-    assert "self._bring_back(facts.current, facts.source)" in method_body("_switch_after_merge")
+    assert "self._open_merge_window(step, on_skip)" in bring and "merge(" not in bring.replace(
+        "show_merge(", "").replace("_open_merge_window(", "")
+    # After the commit or the switch: one step after the other (merge_steps).
+    assert "self._bring_back(facts.current, facts.source, view)" in method_body("_merge_step")
     page = (SRC / "widgets" / "branches_page.py").read_text(encoding="utf-8")
     assert "def show_merge(self, source: str, destination: str | None = None) -> None:" in page
     assert "self._choose_destination(destination)" in page
