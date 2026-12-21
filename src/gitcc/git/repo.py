@@ -2286,11 +2286,15 @@ class Repo(GObject.Object):
                  f"--format={parsers.COMMIT_FILES_FORMAT}"]
         log = ["log", "--left-right", "--cherry-mark", "--topo-order", *stats, f"--max-count={MAX_OUTGOING + 1}"]
         symmetric = f"{ref}...{head}"
-        left_r, right_r, tip_r, target_r = await asyncio.gather(
+        left_r, right_r, tip_r, target_r, messages_r = await asyncio.gather(
             self.git(*log, "--left-only", symmetric, "--"),
             self.git(*log, "--right-only", symmetric, "--"),
             self.git("rev-parse", "--verify", f"{ref}^{{commit}}"),
             self.git("rev-parse", "--verify", f"{head}^{{commit}}"),
+            # The source's whole messages, for a pack's suggested message (owner,
+            # 2026-12-21); no diff, so no textconv question.
+            self.git("log", "-z", f"--format={parsers.MESSAGE_FORMAT}", "--left-only",
+                     f"--max-count={MAX_OUTGOING}", symmetric, "--"),
         )
         source_commits = parsers.parse_commits_with_files(left_r.stdout)
         current_commits = parsers.parse_commits_with_files(right_r.stdout)
@@ -2333,6 +2337,7 @@ class Repo(GObject.Object):
             target_tip=target_tip,
             brought_in=brought_in,
             earlier=earlier,
+            messages=parsers.parse_messages(messages_r.stdout),
         )
 
     async def _brought_in(self, base: str, tip: str,

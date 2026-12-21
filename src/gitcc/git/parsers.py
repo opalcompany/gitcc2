@@ -372,6 +372,24 @@ def parse_commits_with_files(data: bytes) -> tuple[CompareCommit, ...]:
     return tuple(result)
 
 
+# A commit's id and its whole message (owner, 2026-12-21: a pack's suggested message
+# is the sum of the messages it packs); with -z each record ends with NUL, which a
+# message cannot hold.
+MESSAGE_FORMAT = "%H%x1f%B"
+
+
+def parse_messages(data: bytes) -> tuple[tuple[str, str], ...]:
+    """git log -z --format=MESSAGE_FORMAT …: (id, message without its trailing
+    newlines). Text only: bytes that are not UTF-8 become U+FFFD (it goes into a
+    text field)."""
+    result = []
+    for record in data.decode("utf-8", "replace").split("\0"):
+        oid, sep, message = record.lstrip("\n").partition(FIELD_SEP)
+        if sep and oid:
+            result.append((oid, message.rstrip("\n")))
+    return tuple(result)
+
+
 # The history of one file (Files page, History; M26): a record separator, the commit's
 # fields (both dates: the list is ordered and shown by the commit date, M25), then with
 # --name-only -z the file's name in that commit (--follow: its older names too).

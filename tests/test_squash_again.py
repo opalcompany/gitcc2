@@ -134,7 +134,7 @@ def test_pack_counts_and_message_only_the_new_work():
     m = _input()
     target = table_rows(m, _pack(m))[1]
     assert target.commits == "+1 new commit with the changes of 1 commit (since develop was last merged into develop_local)"
-    assert pack_message(m) == "Squash develop_local into develop\n\n* Work 5"
+    assert pack_message(m) == "Work 5"  # one commit: its message (owner, 2026-12-21)
     result = practice(m, _pack(m))
     assert any(line.startswith("Not counted: 4 earlier commits of develop_local") for line in result.lines)
     assert ("Earlier, not counted (4)", tuple(f"{str(n) * 7} Work {n}" for n in range(4, 0, -1))) in result.lists
@@ -193,3 +193,88 @@ def test_group_view_keeps_each_projects_earlier_commits():
     assert view.earlier == frozenset(f"app:{str(n) * 40}" for n in range(1, 5))
     assert view.brought_in == {f"app:{'m' * 40}"}
     assert [e.summary for e in packed(view)] == ["app: Work 5"]
+
+
+# -- the pack's message: the sum of the messages (owner, 2026-12-21) ------------------
+
+
+def _packing(*commits: tuple[str, str], messages=True) -> MergeInput:
+    """A pack of `commits` ((name, whole message), oldest first) into develop."""
+    listed = tuple(_commit((name * 40)[:40], text.split("\n", 1)[0], 100 - i)
+                   for i, (name, text) in enumerate(reversed(commits)))
+    whole = tuple(((name * 40)[:40], text) for name, text in commits) if messages else ()
+    c = BranchComparison("topic", listed[0].oid, listed, (), None, None, messages=whole)
+    return MergeInput("develop", "topic", BranchKind.LOCAL, c, None)
+
+
+def test_pack_message_is_the_sum_of_the_messages_with_a_telling_title():
+    """GitHub and `git log --oneline` show only a commit's first line (owner,
+    2026-12-21: "Squash…" told nothing): the title says what is inside, every
+    title joined however long (owner: "a (+ 5 more)" hid it; as the packs written
+    by hand), then every whole message, oldest first, bodies included, nothing
+    lost."""
+    one = _packing(("a", "Add login\n\nWith a password field."))
+    assert pack_message(one) == "Add login\n\nWith a password field."
+    two = _packing(("a", "Add login\n\nWith a password field."), ("b", "Fix typo"))
+    assert pack_message(two) == "Add login; Fix typo\n\nAdd login\n\nWith a password field.\n\nFix typo"
+    long = _packing(*((n, f"A rather long commit title number {n}") for n in "abc"))
+    title, rest = pack_message(long).split("\n\n", 1)
+    assert title == "; ".join(f"A rather long commit title number {n}" for n in "abc")
+    assert rest == "\n\n".join(f"A rather long commit title number {n}" for n in "abc")
+    assert pack_message(_packing(("a", "Add login"), messages=False)) == "Add login"  # titles at least
+
+
+def test_pack_message_never_carries_a_group_commit_line_and_says_each_message_once():
+    """A group commit has the same message in every project, ending with
+    `Group-Commit: <id>`: in a pack's message it would make Undo take the pack for
+    that group commit, and the same text would repeat once per project. The line
+    goes, each message is said once (group mode: the projects' commits in one)."""
+    text = "Update the API\n\nGroup-Commit: 0123456789abcdef"
+    m = _packing(("a", text), ("b", text), ("c", "Docs"))
+    message = pack_message(m)
+    assert "Group-Commit" not in message
+    assert message == "Update the API; Docs\n\nUpdate the API\n\nDocs"
+    view = group_view([("app", m.comparison), ("api", m.comparison)], False)
+    assert dict(view.messages)[f"app:{'a' * 40}"] == text  # the keys of the group's picture
+    grouped = MergeInput("develop", "topic", BranchKind.LOCAL, view, None)
+    assert pack_message(grouped) == "Update the API; Docs\n\nUpdate the API\n\nDocs"
+
+
+def test_comparison_reads_the_whole_messages(setup):
+    """Repo.compare reads the source's whole messages (title and body) for the
+    pack's suggested message; a body with blank lines stays whole."""
+    alice = setup.alice
+    git(alice, "switch", "-q", "-c", "topic")
+    (alice / "t.txt").write_text("t\n")
+    git(alice, "add", "--", "t.txt")
+    git(alice, "commit", "-q", "-m", "Add t", "-m", "First paragraph.\n\nSecond paragraph.")
+    commit_file(alice, "u.txt", "u\n", "Add u")
+    git(alice, "switch", "-q", "main")
+
+    async def main():
+        repo = await Repo.open(GitRunner(), alice)
+        await repo.refresh()
+        return await repo.compare("topic")
+
+    c = run(main())
+    m = MergeInput("main", "topic", BranchKind.LOCAL, c, None)
+    assert pack_message(m) == ("Add t; Add u\n\nAdd t\n\nFirst paragraph.\n\nSecond paragraph.\n\nAdd u")
+
+
+def test_pack_message_says_nothing_twice_after_an_earlier_pack_came_back():
+    """The owner's case (2026-12-21): develop_local held 1–4, an earlier pack of them
+    (made on develop, title "Zoom; Upgrades", their messages as body) and the merge
+    back, then new work; develop was set back before that pack, so all of it is
+    packed again. The merge commit says no work and goes; the earlier pack repeats
+    what is said already (its title is made of titles listed, its body the same
+    paragraphs) and goes; the new work stays. Also the "(+ n more)" title form."""
+    texts = [("1", "Zoom"), ("2", "Upgrades"), ("p", "Zoom; Upgrades\n\nZoom\n\nUpgrades"),
+             ("q", "Zoom (+ 1 more)\n\nZoom\n\nUpgrades"), ("m", "Merge branch 'develop' into develop_local"),
+             ("5", "Squash tests\n\nWith a body.")]
+    commits = tuple(_commit(name * 40, text.split("\n", 1)[0], 100 - i,
+                            parents=("a" * 40, "b" * 40) if name == "m" else ("p",))
+                    for i, (name, text) in enumerate(reversed(texts)))
+    c = BranchComparison("develop_local", commits[0].oid, commits, (), None, None,
+                         messages=tuple((name * 40, text) for name, text in texts))
+    m = MergeInput("develop", "develop_local", BranchKind.LOCAL, c, None)
+    assert pack_message(m) == "Zoom; Upgrades; Squash tests\n\nZoom\n\nUpgrades\n\nSquash tests\n\nWith a body."

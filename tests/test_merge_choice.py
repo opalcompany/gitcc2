@@ -377,10 +377,10 @@ def test_messages_are_editable_where_a_commit_is_made_here():
     tie = table_rows(m, by_choice(m)[Choice.TIE])[1]
     assert tie.message == "Merge remote-tracking branch 'origin/develop' into develop"
     pack = table_rows(m, by_choice(m)[Choice.PACK])[1]
-    assert pack.message.startswith("Squash origin/develop into develop")
+    assert pack.message == "Commit t1"  # the one commit's message (owner, 2026-12-21)
     assert "Workspace" in pack.note and "Then commit" in pack.note
     away = elsewhere(comparison(("t1",), ("y1",)), preview())
-    assert table_rows(away, by_choice(away)[Choice.PACK])[1].message.startswith("Squash origin/develop into develop")
+    assert table_rows(away, by_choice(away)[Choice.PACK])[1].message == "Commit t1"
     assert table_rows(m, by_choice(m)[Choice.FORWARD])[1].message is None
 
 

@@ -163,6 +163,12 @@ def with_trailer(message: str, commit_id: str) -> str:
     return f"{message.rstrip()}\n\n{TRAILER}: {commit_id}\n"
 
 
+def without_trailer(message: str) -> str:
+    """The message without its `Group-Commit:` line (a pack's suggested message
+    must not carry one: Undo would take the pack for that group commit)."""
+    return _TRAILER_LINE.sub("", message).rstrip()
+
+
 def trailer_id(message: str) -> str | None:
     match = _TRAILER_LINE.search(message)
     return match.group(1) if match else None
@@ -1110,4 +1116,4 @@ class GroupRepo(GObject.Object):
                 message = await self.member(label).undo_last_commit(oid)
         finally:
             self.request_refresh()
-        return _TRAILER_LINE.sub("", message).rstrip()
+        return without_trailer(message)

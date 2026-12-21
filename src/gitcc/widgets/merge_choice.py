@@ -18,6 +18,7 @@ from __future__ import annotations
 import enum
 from dataclasses import dataclass, replace
 
+from gitcc.git.group_repo import without_trailer
 from gitcc.git.merge import Strategy, default_merge_message, merge_args
 from gitcc.git.models import BranchComparison, CompareCommit, LogEntry, MergePreview
 from gitcc.git.repo import MAX_OUTGOING, remote_ref
@@ -720,12 +721,65 @@ def summary_facts(m: MergeInput, option: Option) -> tuple[Fact, ...]:
 
 
 def pack_message(m: MergeInput) -> str:
-    """The suggested message of a pack commit: what it packs, like git's own."""
-    lines = [f"Squash {m.source} into {m.current}"]
+    """The suggested message of a pack commit (owner, 2026-12-21: the sum of the
+    messages, and a title that says what is inside: GitHub and `git log --oneline`
+    show only the first line). Title: the one commit's, or every title joined by
+    "; ", however long (owner: as the packs written by hand). Then every
+    whole message, oldest first, each once (a group commit has the same one in
+    every project), without `Group-Commit:` lines (Undo would take the pack for
+    that group commit). Only the commits the pack counts (M34).
+
+    Nothing said twice (owner, 2026-12-21, a pack of a branch holding an earlier
+    pack and its merge back): merge commits say no work of their own ("Merge
+    branch 'develop' into develop_local") and are left out; a paragraph already
+    said is not repeated, nor an earlier pack's title made of titles already said
+    ("a; b; c", "a (+ 2 more)")."""
     c = m.comparison
-    if c is not None and packed(c):  # M34: not the commits an earlier pack took
-        lines += ["", *(f"* {e.summary}" for e in reversed(packed(c)))]
-    return "\n".join(lines)
+    commits = tuple(e for e in reversed(packed(c)) if not e.is_merge) if c is not None else ()
+    whole = dict(c.messages) if c is not None else {}
+    texts: list[str] = []
+    said: list[str] = []  # paragraphs, in order
+    for e in commits:
+        text = without_trailer(whole.get(e.oid) or e.summary)
+        fresh = [p for p in _paragraphs(text) if p not in said and not _titles_of(p, said)]
+        if fresh:
+            said += fresh
+            texts.append("\n\n".join(fresh))
+    if not texts:
+        return f"Squash {m.source} into {m.current}"
+    if len(texts) == 1:
+        return texts[0]
+    # Every title, however long (owner, 2026-12-21: as the owner's own pack titles;
+    # "a (+ 5 more)" hid what is inside).
+    title = "; ".join(dict.fromkeys(text.split("\n", 1)[0].strip() for text in texts))
+    return "\n\n".join([title, *texts])
+
+
+def _paragraphs(text: str) -> list[str]:
+    """A message's paragraphs (separated by blank lines), trimmed, none empty."""
+    blocks, current = [], []
+    for line in text.splitlines():
+        if line.strip():
+            current.append(line.rstrip())
+        elif current:
+            blocks.append("\n".join(current))
+            current = []
+    if current:
+        blocks.append("\n".join(current))
+    return blocks
+
+
+def _titles_of(paragraph: str, said: list[str]) -> bool:
+    """`paragraph` is an earlier pack's title made only of titles already said:
+    "a; b; c", or "a (+ n more)" (pack_message's own forms)."""
+    if "\n" in paragraph:
+        return False
+    titles = {p.split("\n", 1)[0] for p in said}
+    more = paragraph.rpartition(" (+ ")
+    if more[1] and more[2].endswith(" more)") and more[2][:-6].isdigit():
+        return more[0] in titles
+    parts = paragraph.split("; ")
+    return len(parts) > 1 and all(part in titles for part in parts)
 
 
 def _no_switch(m: MergeInput, then: str) -> str | None:
@@ -878,9 +932,11 @@ def group_view(per_project, truncated: bool) -> BranchComparison | None:
     keyed = lambda name: frozenset(  # noqa: E731
         f"{label}:{oid}" for label, comparison in per_project for oid in getattr(comparison, name))
     earlier, brought = keyed("earlier"), keyed("brought_in")
+    messages = tuple((f"{label}:{oid}", text) for label, comparison in per_project
+                     for oid, text in comparison.messages)  # the keys of _project_commit
     return BranchComparison(per_project[0][1].source, "", side("source_commits"), side("current_commits"),
                             fork, None, truncated, common=(fork,) if fork else (), common_more=bool(fork),
-                            brought_in=brought, earlier=earlier)
+                            brought_in=brought, earlier=earlier, messages=messages)
 
 
 def group_preview(source: str, previews) -> MergePreview | None:

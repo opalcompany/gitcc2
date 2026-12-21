@@ -337,6 +337,9 @@ class BranchComparison:
     # changes came with it or earlier).
     brought_in: frozenset[str] = frozenset()
     earlier: frozenset[str] = frozenset()
+    # (id, whole message) of source's own commits (owner, 2026-12-21: a pack's
+    # suggested message is the sum of the messages it packs, not just "Squash…").
+    messages: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
