@@ -105,6 +105,7 @@ class WorkspacePage(Adw.Bin):
         self._reveal: str | None = None  # "Show in Workspace": selected once the tree has it
         self._diff_token = 0
         self._amend_message: str | None = None  # message loaded by "Amend"
+        self._merge_offered = False  # git's merge message was put in the box for this merge
         self._busy = False  # a commit is running
 
         # -- left: filters, the tree, "Will be committed" -----------------------------
@@ -309,6 +310,7 @@ class WorkspacePage(Adw.Bin):
         self._staged_tree.reset()
         self._selected = None
         self._reveal = None
+        self._merge_offered = False
         self._amend.set_active(False)
         self._panel.set_repo(repo)
         # Until its first refresh, a spinner after 300 ms instead of an empty list (F7).
@@ -335,9 +337,29 @@ class WorkspacePage(Adw.Bin):
         self._render_trees()
         self._update_heading()
         self._update_commit_box()
+        self._offer_merge_message(state)
         self._load_diff()
         self._panel.reload()
         self._extra.load(self._filter.kinds)  # they change with every refresh too
+
+    def _offer_merge_message(self, state: RepoState | None) -> None:
+        """A merge in progress (one repository): git's prepared message ("Merge branch
+        'x' into y") goes into an empty box once, so "Commit merge" can complete it
+        (owner, 2026-12-21: after resolving a conflict there was nothing to commit
+        with). Never over the user's text; offered again for the next merge."""
+        if state is None or state.operation is not Operation.MERGE or self._group is not None:
+            self._merge_offered = False
+            return
+        if self._merge_offered or not isinstance(self._repo, Repo) or self._message_text().strip():
+            return
+        self._merge_offered = True
+        background.start(self._load_merge_message(self._repo))
+
+    async def _load_merge_message(self, repo: Repo) -> None:
+        message = await repo.merge_message()
+        if message and repo is self._repo and not self._message_text().strip():
+            self._message.get_buffer().set_text(message)
+            self._update_commit_box()
 
     def set_projects_shown(self, shown: set[str] | None) -> None:
         """Group mode: the projects the window's filter shows (owner, 2026-12-08;

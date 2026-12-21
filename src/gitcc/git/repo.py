@@ -120,6 +120,8 @@ IGNORED_FOLDER_LIMIT = 5000
 # Repository page (M35): distances read at the same time, and remembered at most.
 DISTANCE_JOBS = 4
 DISTANCE_CACHE_MAX = 20_000
+# git's prepared merge message (Repo.merge_message): larger is not a message.
+MERGE_MSG_MAX = 64 * 1024
 
 _OBJECT_ID = re.compile(r"[0-9a-f]{4,64}")
 
@@ -306,7 +308,7 @@ class Repo(GObject.Object):
         path = Path(path).expanduser()
         if not path.is_dir():
             raise NotARepositoryError(f"Folder not found: {path}")
-        names = ["FETCH_HEAD", "info/exclude", "sequencer/todo", "info/grafts",
+        names = ["FETCH_HEAD", "info/exclude", "sequencer/todo", "info/grafts", "MERGE_MSG",
                  *(name for name, _ in _OPERATION_MARKERS)]
         args = ["rev-parse", "--is-bare-repository", "--show-toplevel", "--git-common-dir",
                 "--absolute-git-dir"]
@@ -817,6 +819,22 @@ class Repo(GObject.Object):
                 await self.git("commit", "-F", tmp, *(["--amend"] if amend else []), category=A)
         finally:
             self.request_refresh()
+
+    async def merge_message(self) -> str | None:
+        """The message git prepared for the merge in progress (`MERGE_MSG`: "Merge
+        branch 'x' into y", the conflicted files as comments), without the comment
+        lines: commit -F keeps them otherwise. None when there is none. Read only,
+        a plain file of at most MERGE_MSG_MAX bytes (owner, 2026-12-21: after
+        resolving a conflict the Workspace had no message, so "Commit merge" stayed
+        off)."""
+        path = self._paths["MERGE_MSG"]
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > MERGE_MSG_MAX:
+                return None
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        return parsers.without_comments(text) or None
 
     async def last_commit_message(self) -> str:
         result = await self.git("log", "-1", "--format=%B")

@@ -3,13 +3,13 @@
     summary · author <email> · date · id [Copy id]
     where it is ("only on origin/feature", "already in develop", "in both")
     the full message (folded)
-    ( Changes │ Browse │ ⇄ Other side )   ⌕ name filter
+    ( Changes │ Browse │ ⇄ Compare content )   ⌕ name filter
     files (tree)  /  diff or the file's content
     [Cherry-pick into <current>…]   (left half only)
 
 Changes: the files the commit changed (merges: against the first parent). Browse:
 every file as it was at that commit, those that differ from the other half marked.
-⇄ Other side: the files that differ between this commit and what the other half
+⇄ Compare content: the files that differ between this commit and what the other half
 shows (its open commit, else its branch's tip). Read-only; the cherry-pick is only
 requested here (a signal), the window asks and runs it. Taking one file from a commit
 is the Files page's "Use this version…" (M26: Copy file moved there).
@@ -34,7 +34,9 @@ from gitcc.widgets.file_preview import FilePreview
 from gitcc.widgets.summaries import relative_time
 from gitcc.widgets.timeline import Tab
 
-TABS = (("changes", "Changes"), ("browse", "Browse"), ("other", "⇄ Other side"))
+# "⇄ Compare content" (owner, 2026-12-21: "Other side" did not say it compares the
+# two commits' contents, whatever the history between them).
+TABS = (("changes", "Changes"), ("browse", "Browse"), ("other", "⇄ Compare content"))
 
 
 class CommitView(Gtk.Box):

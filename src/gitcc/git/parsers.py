@@ -30,6 +30,14 @@ def decode(data: bytes) -> str:
     return data.decode("utf-8", "surrogateescape")
 
 
+def without_comments(text: str) -> str:
+    """A message git prepared (MERGE_MSG) without its comment lines ("# Conflicts:",
+    "#\tfile"), trailing spaces and surrounding blank lines; `git commit -F` would
+    keep them (its cleanup strips comments only when an editor is used)."""
+    lines = [line.rstrip() for line in text.splitlines() if not line.startswith("#")]
+    return "\n".join(lines).strip("\n")
+
+
 def split_nul(data: bytes) -> list[str]:
     """The non-empty entries of NUL-separated output (paths of `-z` listings)."""
     return [p for p in decode(data).split("\0") if p]

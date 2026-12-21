@@ -232,6 +232,36 @@ def test_detects_merge_in_progress(setup):
     run(scenario())
 
 
+def test_merge_message_is_offered_after_the_conflicts(setup):
+    """After resolving a merge's conflicts the Workspace offers git's own message
+    (owner, 2026-12-21: the box was empty, so "Commit merge" stayed off): MERGE_MSG
+    read without its comment lines ("# Conflicts:"), which `commit -F` would keep;
+    with it the merge completes as a merge commit. None without a merge."""
+    from gitcc.git.parsers import without_comments
+
+    assert without_comments("Merge x\n\n# Conflicts:\n#\tREADME.md\n") == "Merge x"
+    commit_file(setup.bob, "README.md", "bob\n", "Bob edits README")
+    git(setup.bob, "push", "-q", "origin", "main")
+    commit_file(setup.alice, "README.md", "alice\n", "Alice edits README")
+    git(setup.alice, "fetch", "-q")
+    with pytest.raises(Exception):
+        git(setup.alice, "merge", "origin/main")
+    (setup.alice / "README.md").write_text("both\n")
+    git(setup.alice, "add", "--", "README.md")
+
+    async def scenario():
+        repo = await open_repo(setup.alice)
+        message = await repo.merge_message()
+        assert message.startswith("Merge remote-tracking branch 'origin/main'") and "#" not in message
+        await repo.commit(message)
+        assert await repo.merge_message() is None
+        return message
+
+    message = run(scenario())
+    assert git(setup.alice, "log", "-1", "--format=%B").strip() == message
+    assert len(git(setup.alice, "log", "-1", "--format=%P").split()) == 2
+
+
 def test_switch_validates_and_reports_errors(setup):
     async def scenario():
         repo = await open_repo(setup.alice)

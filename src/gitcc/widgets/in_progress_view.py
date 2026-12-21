@@ -115,7 +115,7 @@ class InProgressView(Gtk.Box):
             self._where.set_visible(bool(where))
             if conflicted:
                 self._text.set_label(f"{n} with conflicts. Resolve them in your editor, then tick them on "
-                                     "the Commit page to mark them resolved, and press Continue.")
+                                     "the Workspace page to mark them resolved, and press Continue.")
             else:
                 self._text.set_label("No conflicts are left. Press Continue to commit this change "
                                      "and go on with the remaining commits.")
@@ -125,9 +125,10 @@ class InProgressView(Gtk.Box):
             self._where.set_visible(False)
             if conflicted:
                 self._text.set_label(f"{n} with conflicts. Resolve them in your editor, then tick them on "
-                                     "the Commit page and commit to complete the merge.")
+                                     "the Workspace page and commit to complete the merge.")
             else:
-                self._text.set_label("All conflicts are resolved. Commit on the Commit page to complete the merge.")
+                self._text.set_label("All conflicts are resolved. On the Workspace page, check the message "
+                                     "and press Commit merge to complete the merge.")
 
     def _on_open_folder(self, *_args) -> None:
         if self._repo is None:

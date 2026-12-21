@@ -426,6 +426,9 @@ def commit_empty_state(state: RepoState | None, now: float | None = None) -> Nex
     if state.head.unborn:
         return NextStep("No files yet", "Add files to the repository's folder: they show up here, "
                                         "ready for the first commit.")
+    if state.operation is Operation.MERGE:  # owner, 2026-12-21: never "Everything is committed"
+        return NextStep("Merge in progress", "No conflicts are left. Check the message below and press "
+                                             "Commit merge to complete it.")
     if state.operation is not Operation.NONE or state.head.detached:
         return NextStep(done, "The files match the last commit.")
     ahead, behind, ref = state.compare_ahead, state.compare_behind, state.compare_ref

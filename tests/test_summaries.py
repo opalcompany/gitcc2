@@ -65,6 +65,18 @@ def test_commit_empty_state_says_the_step_after_committing():
     assert (unborn.title, unborn.button) == ("No files yet", None)
 
 
+def test_merge_in_progress_never_reads_as_everything_committed():
+    """After the last conflict of a merge is resolved the Workspace tree may be
+    empty (owner, 2026-12-21: "nella commit page non ho niente"): it must not say
+    "Everything is committed", but that the merge is waiting for "Commit merge"."""
+    merging = summaries.commit_empty_state(state(operation=Operation.MERGE))
+    assert merging.title == "Merge in progress"
+    assert "Commit merge" in merging.description and "committed" not in merging.title
+    view = (Path(__file__).parents[1] / "src" / "gitcc" / "widgets" / "in_progress_view.py").read_text(
+        encoding="utf-8")
+    assert "Commit page" not in view and "Commit merge" in view  # the page is called Workspace (M27)
+
+
 def test_push_blocked_step_names_the_fix():
     """A blocked push is explained once (F2), with the button that solves it: https
     off → "Turn on https…", no commits → the Commit page, no remote → Add remote; other
