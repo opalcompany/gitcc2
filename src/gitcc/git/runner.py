@@ -43,39 +43,9 @@ from gi.repository import GObject
 from gitcc import system
 
 from .models import Category, CommandRecord
-from .urls import blocked_message, protocol_options
+from .urls import blocked_message, protocol_options, redact  # noqa: F401 (redact: runner.redact for callers)
 
 GIT = "git"
-# User-info runs up to the *last* '@' before the path: git (like curl) accepts
-# "https://u:p@ss@host/", and stopping at the first '@' would leave "ss" visible.
-_URL_USERINFO = re.compile(r"(?P<scheme>[a-zA-Z][a-zA-Z0-9+.-]*://)(?P<userinfo>[^/?#\s]+)@")
-# scp-style "a:b@c:path": git connects to "a" (everything before the first ':'), so
-# "b" may be a mistyped password and "c" a host that is not the one used. Shown as
-# "a:***:path": the real host stays visible, the rest is hidden (milestone 24 audit,
-# C1: "evil.com:x@github.com:me/app.git" must never read as github.com). Such a URL is
-# never contacted (urls.ambiguous_host). Same last-'@' rule as above.
-_SCP_PASSWORD = re.compile(r"(?<![\w.:/@-])(?P<user>[A-Za-z0-9._-]+):(?P<password>[^\s/@]*(?:@[^\s/@]*)*)"
-                           r"@(?P<host>[A-Za-z0-9.-]+:)")
-
-
-def redact(text: str) -> str:
-    """Hide credentials in URLs.
-
-    http(s): the whole user-info part (tokens are often passed as user name).
-    Other schemes (ssh://git@host): only a password after ':' is hidden.
-    scp-style a:b@c:path: everything after the real host "a" ("a:***:path").
-    """
-
-    def repl(m: re.Match) -> str:
-        scheme, userinfo = m["scheme"], m["userinfo"]
-        if scheme.lower().startswith("http"):
-            return f"{scheme}***@"
-        if ":" in userinfo:
-            return f"{scheme}{userinfo.split(':', 1)[0]}:***@"
-        return m.group(0)
-
-    text = _URL_USERINFO.sub(repl, text)
-    return _SCP_PASSWORD.sub(lambda m: f"{m['user']}:***:", text)
 
 
 # The only variables of gitcc's own environment that git gets (CLAUDE.md §3): what git

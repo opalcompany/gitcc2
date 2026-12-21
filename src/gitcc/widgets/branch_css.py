@@ -29,6 +29,7 @@ import zlib
 from gitcc.config import Config
 from gitcc.git.group_branches import SWITCH_CREATE, SWITCH_HERE, SWITCH_TRACK
 from gitcc.widgets.commit_filter import COLOR_KEYS, Tier, palette_key
+from gitcc.widgets.zoom import zoom_rules
 
 # Background tint of chips and panel headers (alpha of the configured color).
 _CHIP_ALPHA = {False: 0.14, True: 0.22}
@@ -234,8 +235,12 @@ def distance_css_class(tone: str) -> str:
 
 def _distance_rules(config: Config, dark: bool) -> list[str]:
     # ".boxed-list > row" too: the theme's own row background must not win over it.
-    return [f".boxed-list > row.{distance_css_class(tone)}, row.{distance_css_class(tone)} {{ background-color: "
-            f"{_rgba(config.color(f'distance.{tone}', dark), SYNC_ALPHA[dark])}; }}\n" for tone in DISTANCES]
+    rules = [f".boxed-list > row.{distance_css_class(tone)}, row.{distance_css_class(tone)} {{ background-color: "
+             f"{_rgba(config.color(f'distance.{tone}', dark), SYNC_ALPHA[dark])}; }}\n" for tone in DISTANCES]
+    # The same colors on a pill: the Repository page's "Merged" cells (M35).
+    return rules + [f".gitcc-pill.{distance_css_class(tone)} {{ background-color: "
+                    f"{_rgba(config.color(f'distance.{tone}', dark), SYNC_ALPHA[dark])}; }}\n"
+                    for tone in DISTANCES]
 
 
 # The diff pane (owner, 2026-12-08): alpha of [colors.diff] behind a removed or
@@ -324,6 +329,9 @@ SWATCH = "gitcc-swatch"  # the square of a kind's color next to its filter check
 # The colored part of a tree row: from the icon to the end, not the indentation and
 # the expander (owner, 2026-12-08: the tree's steps must show).
 FILE_ROW = "gitcc-file-row"
+# A frame around filter boxes of one idea (owner, 2026-12-19: exl · ign · exg, the
+# ignored files by where their rule is); neutral, not a .gitcc-frame (accent, warning).
+KIND_GROUP = "gitcc-kind-group"
 # A file lit up in a tree (Push pages: the files of a type pill, owner 2026-12-08).
 HIGHLIGHT = "gitcc-file-lit"
 PILL_ACTIVE = "gitcc-pill-active"
@@ -348,7 +356,9 @@ def _file_rules(config: Config, dark: bool, tint: float) -> list[str]:
     commit_filter.palette_key), as strong as its tier asks (the text keeps the
     theme's color, as on every tint); the legend square the color itself."""
     rules = [f".{SWATCH} {{ min-width: 12px; min-height: 12px; border-radius: 3px; }}\n",
-             f".{FILE_ROW} {{ padding: 2px 6px; }}\n"]
+             f".{FILE_ROW} {{ padding: 2px 6px; }}\n",
+             f".{KIND_GROUP} {{ border: 1px solid alpha(currentColor, 0.3); border-radius: 6px; "
+             "padding: 1px 6px; }\n"]
     for key in COLOR_KEYS:
         color = config.color(f"file_kinds.{palette_key(key)}", dark)
         tier = Tier(key.split("-", 1)[0])
@@ -388,6 +398,7 @@ def branch_css(config: Config, dark: bool) -> str:
     rules += [f".gitcc-author-{i} {{ color: {author_color(config, dark, i)}; }}\n" for i in range(AUTHOR_COLORS)]
     rules += _sync_rules(config, dark)
     rules += _distance_rules(config, dark)
+    rules += zoom_rules()  # panel zoom (owner, 2026-12-19; widgets/zoom.py)
     if tint:
         rules += _page_rules(config, dark, tint)
     return "".join(rules)

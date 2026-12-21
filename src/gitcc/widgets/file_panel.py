@@ -226,7 +226,7 @@ class FilePanel(Gtk.Box):
             return
         self._token += 1
         self._update_actions()
-        letter = f" · {item.change.letter}" if item.change is not None and item.change.letter else ""
+        letter = f" · {item.change.code}" if item.change is not None and item.change.code else ""
         self._file_title.set_label(f"{item.path}/" if item.is_folder else f"{item.path}{letter}")
         if self._tab == CHANGES:
             return  # the page fills the diff pane

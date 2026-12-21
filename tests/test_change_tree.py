@@ -131,7 +131,7 @@ def test_folder_rows_take_the_most_important_kind_inside():
     shown under it, at any depth (to work on before ready to commit before the
     rest; conflicts first), so a collapsed folder still shows where the work is; a
     file keeps its own color; the row is redrawn when the color changes. A
-    collapsed folder also says what it holds by letter ("1M 1? 1=")."""
+    collapsed folder also says what it holds by code ("1 mod · 1 new · 1 nch")."""
     unchanged = FileChange("docs/guide.md", ".", ".", "unchanged")
     ignored = FileChange("build/", "!", "!", "ignored")
     files = [modified("src/app.py"), untracked("src/tools/deep/new.py"), unchanged,
@@ -140,8 +140,8 @@ def test_folder_rows_take_the_most_important_kind_inside():
     root = build_tree(files)
     assert root.folders["src"].color == "todo-modified"
     assert root.folders["etc"].color == "done-modified"
-    assert root.folders["src"].letter_summary == "1M 1? 1="
-    assert root.folders["lib"].letter_summary == "1U 1M"
+    assert root.folders["src"].letter_summary == "1 mod · 1 new · 1 nch"
+    assert root.folders["lib"].letter_summary == "1 cnf · 1 mod"
     assert root.folders["src"].folders["tools"].color == "todo-untracked"
     assert root.folders["docs"].color == "rest-unchanged"
     assert root.folders["lib"].color == "todo-conflicts"
@@ -150,7 +150,7 @@ def test_folder_rows_take_the_most_important_kind_inside():
     sync_store(store, root.children)
     items = {store.get_item(i).path: store.get_item(i) for i in range(store.get_n_items())}
     assert items["src"].color == "todo-modified" and items["build/"].color == "rest-ignored"
-    assert items["src"].summary == "1M 1? 1=" and items["build/"].summary == ""
+    assert items["src"].summary == "1 mod · 1 new · 1 nch" and items["build/"].summary == ""
     tools = items["src"].children
     assert {tools.get_item(i).path: tools.get_item(i).color for i in range(tools.get_n_items())} == {
         "src/tools": "todo-untracked", "src/app.py": "todo-modified", "src/util.py": "rest-unchanged"}
@@ -168,3 +168,36 @@ def test_file_colors_end_at_the_same_place():
     assert FILE_COLOR_SHARE == 0.75
     assert file_color_gap(400) == 100 and file_color_gap(401) == 100
     assert file_color_gap(0) == 0 and file_color_gap(-5) == 0
+
+
+def test_rows_end_with_three_letter_codes():
+    """Rows end with a three-letter code, not git's one letter (owner, 2026-12-19:
+    clearer). Protects against a letter without its code (a row would show a bare
+    "M" or "×" next to "mod"), two meanings sharing one code, and a partly staged
+    file looking fully staged: it gets "+" and says in its tooltip that only the
+    staged part is committed. Folder summaries count by code, "mod+" after "mod"."""
+    from gitcc.git.models import CODES
+    from gitcc.widgets.change_tree import LETTER_ORDER, _tooltip
+    assert set(LETTER_ORDER) == set(CODES)
+    assert all(len(code) == 3 and code.isalpha() for code in CODES.values())
+    assert len(set(CODES.values())) == len(CODES)
+    cases = {
+        FileChange("a", ".", "M", "ordinary"): "mod", FileChange("b", "M", ".", "ordinary"): "mod",
+        FileChange("c", "M", "M", "ordinary"): "mod+", FileChange("d", "A", "M", "ordinary"): "add+",
+        FileChange("e", "R", "M", "renamed", "old"): "ren+", FileChange("f", "D", ".", "ordinary"): "del",
+        FileChange("g", ".", "T", "ordinary"): "typ", FileChange("h", "U", "U", "unmerged"): "cnf",
+        FileChange("i", "?", "?", "untracked"): "new", FileChange("j", "!", "!", "ignored"): "ign",
+        FileChange("k", ".", ".", "unchanged"): "nch",
+        FileChange("l", ".", ".", "unchanged", unwatched=True): "skp",
+        FileChange("m", ".", ".", "removed"): "der", FileChange("n", "A", ".", "history"): "trn",
+    }
+    for change, code in cases.items():
+        assert change.code == code, change.path
+    root = build_tree([modified("src/a.py"), FileChange("src/b.py", "M", "M", "ordinary"),
+                       untracked("src/c.py"), modified("src/d.py")])
+    assert root.folders["src"].letter_summary == "2 mod · 1 mod+ · 1 new"
+    partly = root.folders["src"].files["b.py"]
+    assert "only the staged part goes into the commit" in _tooltip(partly)
+    renamed = build_tree([FileChange("e.py", "R", "M", "renamed", "old.py")]).files["e.py"]
+    assert "renamed from old.py" in _tooltip(renamed) and "partly staged" in _tooltip(renamed)
+    assert "partly" not in _tooltip(root.folders["src"].files["a.py"])

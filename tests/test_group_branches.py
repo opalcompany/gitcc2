@@ -374,6 +374,32 @@ def test_group_merge_in_every_project(tmp_path):
     assert all((p / "new.txt").exists() for p in paths)
 
 
+def test_group_merge_refused_when_a_project_moved_since_the_window(tmp_path):
+    """The window showed each project's ids; a commit made on the source in one
+    project afterwards (a terminal) would bring commits nobody saw: the group merge
+    refuses before touching any project (security audit 2026-12-21, M2). A project
+    missing from the ids shown refuses too; the same ids let it run."""
+    paths = [make_project(tmp_path, n) for n in ("app", "api")]
+    before = _topic_everywhere(paths)
+    shown = {p.name: (before[p], git(p, "rev-parse", "topic").strip()) for p in paths}
+    git(paths[1], "switch", "-q", "topic")
+    commit_file(paths[1], "later.txt", "l\n", "Made after the window opened")
+    git(paths[1], "switch", "-q", "main")
+
+    async def scenario():
+        group = await _group(paths)
+        with pytest.raises(ValueError, match="changed since the dry run in api"):
+            await group.merge("topic", Strategy.FAST_FORWARD, ids=shown)
+        with pytest.raises(ValueError, match="changed since the dry run in api"):
+            await group.merge("topic", Strategy.FAST_FORWARD, ids={"app": shown["app"]})
+        assert [git(p, "rev-parse", "HEAD").strip() for p in paths] == [before[p] for p in paths]
+        now = {p.name: (before[p], git(p, "rev-parse", "topic").strip()) for p in paths}
+        return await group.merge("topic", Strategy.FAST_FORWARD, ids=now)
+
+    outcomes = run(scenario())
+    assert [label for label, _o in outcomes] == ["app", "api"]
+
+
 def test_group_merge_refused_when_conflicts_expected_anywhere(tmp_path):
     """Conflicts predicted in one project: nothing is merged anywhere."""
     paths = [make_project(tmp_path, n) for n in ("app", "api")]

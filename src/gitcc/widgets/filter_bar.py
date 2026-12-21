@@ -3,10 +3,10 @@ above the two panels of the Commit and Files pages (owner, 2026-12-08: the whole
 width of the window). Nothing here talks to Git: the page reads the files and draws
 the tree.
 
-                     Modified (M)  Deleted (D)  New (?)  Conflicts (U)  Added (A)  Renamed (R)  Unchanged (=)  Ignored (!)
-    To work on       ☑ ■ 12        ☑ ■ 2        ☑ ■ 5    ■ always
-    Ready to commit  ☑ ■ 3         ☑ ■ 1                                ☑ ■ 1      ☑ ■ 0
-    Everything else                                                                             ☐ ■            ☐ ■
+                     Modified (mod)  Deleted (del)  New (new)  Conflicts (cnf)  Added (add)  Renamed (ren)  Unchanged (nch)  Ignored (exl · ign · exg)
+    To work on       ☑ ■ 12          ☑ ■ 2          ☑ ■ 5      ■ always
+    Ready to commit  ☑ ■ 3           ☑ ■ 1                                        ☑ ■ 1        ☑ ■ 0
+    Everything else                                                                                            ☐ ■              ╭☐ ■ exl  ☐ ■ ign  ☐ ■ exg╮
     ▾ Filters  ⌕ [name filter …                                   ]  Showing 41 of 340 · *.java   Clear
 
 One row per state of work, one column per symbol a file row ends with (owner,
@@ -15,7 +15,7 @@ square of its row color and its count) where the symbol can be in that state
 (commit_filter.BOXES). The grid starts closed (owner, 2026-12-09), only the last
 row shows, "Filters" carrying the ticked boxes' squares and counts:
 
-    ▸ Filters ■ 12 M  ■ 2 D  ■ 5 ?  ■ 3 M  ■ 1 A  All files ○  ⌕ [name filter …  ]  Showing 23 of 340  Clear
+    ▸ Filters ■ 12 mod  ■ 2 del  ■ 5 new  ■ 3 mod  ■ 1 add  All files ○  ⌕ [name filter …  ]  Showing 23 of 340  Clear
 
 "All files" (M27, owner 2026-12-14): one switch for every file; off, the boxes
 ticked before it went on (commit_filter.all_files). It follows the boxes: on exactly
@@ -29,9 +29,9 @@ from dataclasses import replace
 
 from gi.repository import Gio, GLib, GObject, Gtk
 
-from gitcc.git.models import FileChange
+from gitcc.git.models import CODES, FileChange
 from gitcc.widgets import layout
-from gitcc.widgets.branch_css import SWATCH, file_css_class
+from gitcc.widgets.branch_css import KIND_GROUP, SWATCH, file_css_class
 from gitcc.widgets.branch_style import panel
 from gitcc.widgets.commit_filter import (
     BOXES,
@@ -164,23 +164,38 @@ class FilterBar(Gtk.Box):
             grid.attach(Gtk.Label(label=text, xalign=0, css_classes=["caption-heading"]), columns[text], 0, 1, 1)
             return columns[text]
 
+        ignored_cell: Gtk.Box | None = None
         for box in self._boxes:
+            if box.kind is Kind.IGNORED:
+                # One framed cell for exl · ign · exg (owner, 2026-12-19: the same
+                # idea, side by side), each box with its code.
+                if ignored_cell is None:
+                    ignored_cell = Gtk.Box(spacing=layout.GAP, css_classes=[KIND_GROUP])
+                    codes = " · ".join(b.symbol for b in self._boxes if b.kind is Kind.IGNORED)
+                    grid.attach(ignored_cell, heading(f"Ignored ({codes})"), row[box.tier], 1, 1)
+                ignored_cell.append(self._checkbox(box, start, with_code=True))
+                continue
             if box.text not in columns:
                 heading(box.text)
-                if box.symbol == "?" and Tier.TODO in row:
+                if box.kind is Kind.UNTRACKED and Tier.TODO in row:
                     # Conflicts: no box (always shown), but their color in the legend.
                     always = Gtk.Box(spacing=6, tooltip_text="Files with a conflict: always shown, they "
                                                               "block the commit until resolved")
                     always.append(_swatch(color_key(Tier.TODO, CONFLICTS)))
                     always.append(Gtk.Label(label="always", css_classes=["caption", "dim-label"]))
-                    grid.attach(always, heading("Conflicts (U)"), row[Tier.TODO], 1, 1)
+                    grid.attach(always, heading(f"Conflicts ({CODES['U']})"), row[Tier.TODO], 1, 1)
             grid.attach(self._checkbox(box, start), columns[box.text], row[box.tier], 1, 1)
         return grid
 
-    def _checkbox(self, box: Box, start: Filter) -> Gtk.CheckButton:
-        button = Gtk.CheckButton(active=box_on(start, box), tooltip_text=box.tooltip)
+    def _checkbox(self, box: Box, start: Filter, with_code: bool = False) -> Gtk.CheckButton:
+        """A box: its square and count; `with_code`: its code too (boxes sharing one
+        column, whose heading cannot name each)."""
+        button = Gtk.CheckButton(active=box_on(start, box),
+                                 tooltip_text=f"{box.text}: {box.tooltip}" if with_code else box.tooltip)
         content = Gtk.Box(spacing=6)
         content.append(_swatch(box.key))
+        if with_code:
+            content.append(Gtk.Label(label=box.symbol, css_classes=["monospace"]))
         self._counts[box.key] = Gtk.Label(label="", css_classes=["numeric"])
         content.append(self._counts[box.key])
         button.set_child(content)
@@ -191,8 +206,8 @@ class FilterBar(Gtk.Box):
 
     @staticmethod
     def _name(button: Gtk.CheckButton, box: Box, n: int | None) -> None:
-        """For screen readers (a custom child names nothing): "Modified (M), to work
-        on, 12"."""
+        """For screen readers (a custom child names nothing): "Modified (mod), to
+        work on, 12"."""
         text = f"{box.text}, {TIER_TITLES[box.tier].lower()}" + ("" if n is None else f", {n}")
         button.update_property([Gtk.AccessibleProperty.LABEL], [text])
 
@@ -265,16 +280,23 @@ class FilterBar(Gtk.Box):
         self._fill_summary()
 
     def _fill_summary(self) -> None:
-        """The closed grid's summary: a square and "12 M" for each ticked box with
+        """The closed grid's summary: a square and "12 mod" for each ticked box with
         files (commit_filter.ticked_counts); the words in the tooltip."""
         while (child := self._summary.get_first_child()) is not None:
             self._summary.remove(child)
         items = ticked_counts(self._boxes, self.filter, self._number)
+        framed: Gtk.Box | None = None  # exl · ign · exg in one frame, as in the grid
         for box, n in items:
             chip = Gtk.Box(spacing=4)
             chip.append(_swatch(box.key))
             chip.append(Gtk.Label(label=f"{n} {box.symbol}", css_classes=["numeric"]))
-            self._summary.append(chip)
+            if box.kind is Kind.IGNORED:
+                if framed is None:
+                    framed = Gtk.Box(spacing=layout.GAP, css_classes=[KIND_GROUP])
+                    self._summary.append(framed)
+                framed.append(chip)
+            else:
+                self._summary.append(chip)
         words = ticked_words(items)
         opened = self._toggle.get_active()
         self._toggle.set_tooltip_text("Hide the filters" if opened else f"Show the filters · {words}")

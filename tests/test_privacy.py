@@ -343,6 +343,28 @@ def test_protocol_helper_and_lfs_settings(monkeypatch):
     assert "protocol.git.allow" not in [s.key for s in program_settings(entries)]
 
 
+def test_credentials_in_configuration_keys_and_values_are_hidden():
+    """A configuration key may name a URL with a token in it, a value may be a URL
+    with a password (CLAUDE.md §3: credentials in URLs are redacted everywhere they
+    are shown; security audit 2026-12-21): the review dialog's lines, the banner's
+    summary and the refusal messages never show them. What is trusted (the
+    fingerprint) is computed from the real values, not from what is shown."""
+    entries = [("local", "credential.https://u:tok123@host.example.helper", "store"),
+               ("local", "remote.origin.proxy", "http://me:pw456@proxy.example:8080"),
+               ("local", "mytool.https://v:tok789@h.example.x", "y")]
+    settings = program_settings(entries)
+    unknown = unknown_settings(entries)
+    assert unknown and settings
+    programs = repo_programs(settings, {}, unknown=unknown)
+    shown = "\n".join([*programs.describe(), programs.summary(), network_block_message(programs),
+                       action_block_message(programs, "commit")])
+    for secret in ("tok123", "pw456", "tok789"):
+        assert secret not in shown
+    assert "host.example" in shown and "proxy.example" in shown  # the hosts stay visible
+    plain = repo_programs([s for s in settings if "proxy" not in s.key], {}, unknown=unknown)
+    assert plain.fingerprint != programs.fingerprint
+
+
 def test_unknown_settings_are_reported_and_block_the_network(setup):
     """Settings in sections gitcc does not know (config hooks of a newer Git, other
     tools) may run programs that gitcc cannot turn off: they are listed, are part of

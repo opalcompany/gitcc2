@@ -217,6 +217,12 @@ SCHEMA: dict[str, tuple[Any, Check]] = {
     "colors.file_kinds.unchanged.dark": ("#cdab8f", _color),
     "colors.file_kinds.ignored.light": ("#77767b", _color),
     "colors.file_kinds.ignored.dark": ("#9a9996", _color),
+    # Ignored by info/exclude (exl) and by the global excludes file (exg): greys
+    # beside ign's, lighter and darker (owner, 2026-12-19).
+    "colors.file_kinds.excluded_local.light": ("#9a9996", _color),
+    "colors.file_kinds.excluded_local.dark": ("#c0bfbc", _color),
+    "colors.file_kinds.excluded_global.light": ("#5e5c64", _color),
+    "colors.file_kinds.excluded_global.dark": ("#77767b", _color),
     "colors.file_kinds.removed.light": ("#4f6d7a", _color),
     "colors.file_kinds.removed.dark": ("#8fb0c0", _color),
     # The group's project pills (owner, 2026-12-08): a tint of `ahead` with commits
@@ -252,6 +258,7 @@ SCHEMA: dict[str, tuple[Any, Check]] = {
     "repositories.projects_folder": ("~/Projects", _folder),
     "repositories.default_branch": ("main", _branch_name),
     "repositories.default_remote": ("origin", _remote_name),
+    "repositories.idle_days": (90, _integer(1)),  # Repository page (M35, owner 2026-12-19)
     "safety.stale_lock_minutes": (10, _integer(0)),
     "safety.warn_sensitive": (True, _boolean),
     "safety.sensitive_patterns": ([
@@ -321,7 +328,9 @@ untracked  = { light = "#c88800", dark = "#f5c211" }  # ? new, not tracked yet
 conflicts  = { light = "#a51d2d", dark = "#ff7b63" }  # U
 ready      = { light = "#26a269", dark = "#57e389" }  # M A D R staged: ready to commit
 unchanged = { light = "#865e3c", dark = "#cdab8f" }   # =
-ignored   = { light = "#77767b", dark = "#9a9996" }   # !
+excluded_local  = { light = "#9a9996", dark = "#c0bfbc" }   # exl .git/info/exclude
+ignored   = { light = "#77767b", dark = "#9a9996" }   # ign .gitignore
+excluded_global = { light = "#5e5c64", dark = "#77767b" }   # exg global excludes file
 removed   = { light = "#4f6d7a", dark = "#8fb0c0" }   # × deleted earlier (Files page)
 
 # The project pills of a linked group: a tint of `ahead` with commits to push,
@@ -378,6 +387,7 @@ recent_max      = 10
 projects_folder = "~/Projects"  # default folder for Clone and New repository
 default_branch  = "main"        # used when git's init.defaultBranch is unset
 default_remote  = "origin"
+idle_days       = 90            # Repository page: a branch without commits for longer is "idle"
 
 [safety]
 stale_lock_minutes = 10   # when to mention that a lock file may be left over

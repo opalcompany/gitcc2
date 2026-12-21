@@ -11,10 +11,13 @@ Two filters, both only hide rows (nothing is sent to git):
   is shown (owner: no file may be invisible). Conflicts are always shown.
 
 Boxes by symbol and by work left (owner, 2026-12-08): one checkbox per symbol a row
-ends with and state of work, shown as a grid (rows: symbols, columns: states). To
-work on (strong tint): M, D not staged yet, ? new files, and conflicts (U, always
-shown, no box). Ready to commit (calm tint): M, A, D, R staged. Everything else
-(faint tint): = unchanged, ! ignored, × deleted earlier (Files page). Colors warm to
+ends with and state of work, shown as a grid (rows: symbols, columns: states). The
+symbols are three-letter codes (owner, 2026-12-19; models.CODES). To work on (strong
+tint): mod, del not staged yet, new files, and conflicts (cnf, always shown, no
+box). Ready to commit (calm tint): mod, add, del, ren staged. Everything else
+(faint tint): nch unchanged, the ignored files framed together by where their rule
+is (exl info/exclude, ign .gitignore, exg the global excludes file; one kind, split
+like the changes), der deleted earlier. Colors warm to
 cool along the work (`palette_key`): every change to work on one hot color, new
 files and conflicts their own, every staged change one green, the rest each its own.
 A file partly staged is in two boxes (its staged and its not staged part).
@@ -24,12 +27,13 @@ from __future__ import annotations
 
 import enum
 import re
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 
-from gitcc.git.models import FileChange
+from gitcc.git.models import IGNORED_GLOBAL, IGNORED_LOCAL, IGNORED_SHARED, FileChange
 
 
 class Kind(enum.Enum):
@@ -58,12 +62,17 @@ TIER_TITLES = {Tier.TODO: "To work on", Tier.DONE: "Ready to commit", Tier.REST:
 MODIFIED, ADDED, GONE, RENAMED = "modified", "added", "deleted", "renamed"
 UNTRACKED, CONFLICTS = "untracked", "conflicts"
 UNCHANGED, IGNORED, REMOVED = "unchanged", "ignored", "removed"
+# Ignored files by where their rule is (owner, 2026-12-19): IGNORED stays the
+# .gitignore one; info/exclude and the global excludes file have their own.
+EXCLUDED_LOCAL, EXCLUDED_GLOBAL = "excluded_local", "excluded_global"
+_IGNORED_HUES = {IGNORED_LOCAL: EXCLUDED_LOCAL, IGNORED_SHARED: IGNORED, IGNORED_GLOBAL: EXCLUDED_GLOBAL}
 
 # The colors, warm to cool along the work (owner, 2026-12-08): every change to work on
 # one hot color, new files and conflicts their own, every staged change one calm
 # green, the rest each its faint one. Keys of [colors.file_kinds].
 TO_WORK_ON, READY = "to_work_on", "ready"
-FILE_COLORS = (TO_WORK_ON, UNTRACKED, CONFLICTS, READY, UNCHANGED, IGNORED, REMOVED)
+FILE_COLORS = (TO_WORK_ON, UNTRACKED, CONFLICTS, READY, UNCHANGED, EXCLUDED_LOCAL, IGNORED, EXCLUDED_GLOBAL,
+               REMOVED)
 
 
 def palette_key(key: str) -> str:
@@ -99,6 +108,12 @@ def change_boxes(change: FileChange) -> set[str]:
     return boxes
 
 
+def ignored_key(change: FileChange) -> str:
+    """An ignored file's box and color by where its rule is: "rest-excluded_local"
+    (exl), "rest-ignored" (ign), "rest-excluded_global" (exg)."""
+    return color_key(Tier.REST, _IGNORED_HUES.get(change.ignored_by, IGNORED))
+
+
 def color_of(change: FileChange) -> str:
     """The color key of a file's row. A change still not fully staged is to work on,
     in the hue of its work tree letter; a fully staged one is ready, in the hue of
@@ -109,7 +124,7 @@ def color_of(change: FileChange) -> str:
     if kind is Kind.UNTRACKED:
         return color_key(Tier.TODO, UNTRACKED)
     if kind is Kind.IGNORED:
-        return color_key(Tier.REST, IGNORED)
+        return ignored_key(change)
     if kind is Kind.UNCHANGED:
         return color_key(Tier.REST, UNCHANGED)
     if kind is Kind.DELETED:
@@ -126,7 +141,8 @@ def color_of(change: FileChange) -> str:
 COLOR_PRIORITY = tuple(color_key(tier, hue) for tier, hue in (
     (Tier.TODO, CONFLICTS), (Tier.TODO, MODIFIED), (Tier.TODO, GONE), (Tier.TODO, UNTRACKED),
     (Tier.DONE, MODIFIED), (Tier.DONE, ADDED), (Tier.DONE, GONE), (Tier.DONE, RENAMED),
-    (Tier.REST, REMOVED), (Tier.REST, IGNORED), (Tier.REST, UNCHANGED)))
+    (Tier.REST, REMOVED), (Tier.REST, EXCLUDED_LOCAL), (Tier.REST, IGNORED), (Tier.REST, EXCLUDED_GLOBAL),
+    (Tier.REST, UNCHANGED)))
 
 
 COLOR_KEYS = COLOR_PRIORITY  # every row color key there is
@@ -188,6 +204,9 @@ CHANGE_BOXES = frozenset({color_key(Tier.TODO, MODIFIED), color_key(Tier.TODO, G
 # Ticked at first: only "To work on" (owner, 2026-12-15; with Kind.UNTRACKED in
 # DEFAULT_KINDS: M, D, ?). Staged files are in "Will be committed", never filtered.
 START_CHANGES = frozenset({color_key(Tier.TODO, MODIFIED), color_key(Tier.TODO, GONE)})
+# The boxes of ignored files by where their rule is (exl, ign, exg; owner, 2026-12-19):
+# one kind, read once, split like the changed files.
+IGNORED_BOXES = frozenset(color_key(Tier.REST, hue) for hue in (EXCLUDED_LOCAL, IGNORED, EXCLUDED_GLOBAL))
 
 
 @dataclass(frozen=True)
@@ -196,6 +215,9 @@ class Filter:
     kinds: frozenset[Kind] = field(default=DEFAULT_KINDS)
     # Of the changed files (Kind.CHANGES), the boxes ticked (of CHANGE_BOXES).
     changes: frozenset[str] = field(default=START_CHANGES)
+    # Of the ignored files (Kind.IGNORED), the boxes ticked (of IGNORED_BOXES); all
+    # of them while the kind is off, so one view has one Filter.
+    ignored: frozenset[str] = field(default=IGNORED_BOXES)
 
     @property
     def patterns(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -214,6 +236,8 @@ class Filter:
             boxes = change_boxes(change)
             # A change in no box (never seen here) stays visible: no file is invisible.
             return not boxes or bool(boxes & self.changes)
+        if kind is Kind.IGNORED:
+            return ignored_key(change) in self.ignored
         return True
 
     def shows(self, change: FileChange) -> bool:
@@ -259,21 +283,29 @@ def _box(tier: Tier, hue: str, label: str, symbol: str, tooltip: str, kind: Kind
 
 
 BOXES = (
-    _box(Tier.TODO, MODIFIED, "Modified", "M", "Files you changed and did not stage yet"),
-    _box(Tier.TODO, GONE, "Deleted", "D", "Tracked files you deleted, not staged yet"),
-    _box(Tier.TODO, UNTRACKED, "New", "?", "New files Git does not track yet (untracked). A file you "
+    _box(Tier.TODO, MODIFIED, "Modified", "mod", "Files you changed and did not stage yet. mod+: part of "
+         "the change is staged, part not (only the staged part goes into the commit)"),
+    _box(Tier.TODO, GONE, "Deleted", "del", "Tracked files you deleted, not staged yet"),
+    _box(Tier.TODO, UNTRACKED, "New", "new", "New files Git does not track yet (untracked). A file you "
          "renamed shows as Deleted (old name) and New (new name) until you stage both.", Kind.UNTRACKED),
-    _box(Tier.DONE, MODIFIED, "Modified", "M", "Changed files staged for the next commit"),
-    _box(Tier.DONE, ADDED, "Added", "A", "New files staged for the next commit"),
-    _box(Tier.DONE, GONE, "Deleted", "D", "Deletions staged for the next commit"),
-    _box(Tier.DONE, RENAMED, "Renamed", "R", "Renamed or moved files staged for the next commit"),
-    _box(Tier.REST, UNCHANGED, "Unchanged", "=", "Tracked files without changes, the same as in the last commit. "
-         "S instead of =: Git is told not to look at the file (assume-unchanged or skip-worktree)",
-         Kind.UNCHANGED),
-    _box(Tier.REST, IGNORED, "Ignored", "!", "Files a .gitignore or exclude rule leaves out, each with its rule",
-         Kind.IGNORED),
+    _box(Tier.DONE, MODIFIED, "Modified", "mod", "Changed files staged for the next commit"),
+    _box(Tier.DONE, ADDED, "Added", "add", "New files staged for the next commit"),
+    _box(Tier.DONE, GONE, "Deleted", "del", "Deletions staged for the next commit"),
+    _box(Tier.DONE, RENAMED, "Renamed", "ren", "Renamed or moved files staged for the next commit"),
+    _box(Tier.REST, UNCHANGED, "Unchanged", "nch", "Tracked files without changes, the same as in the last "
+         "commit. skp instead of nch: Git is told not to look at the file (assume-unchanged or "
+         "skip-worktree)", Kind.UNCHANGED),
+    # Ignored files by where their rule is, side by side in one frame (owner,
+    # 2026-12-19): this copy only, everyone, every repository of yours.
+    _box(Tier.REST, EXCLUDED_LOCAL, "Excluded here only", "exl", "Files a rule in .git/info/exclude leaves "
+         "out: only in this copy of the repository, nobody else has the rule", Kind.IGNORED),
+    _box(Tier.REST, IGNORED, "Ignored by .gitignore", "ign", "Files a .gitignore rule leaves out: the "
+         "rule is committed, so it holds for everyone", Kind.IGNORED),
+    _box(Tier.REST, EXCLUDED_GLOBAL, "Excluded in all your repositories", "exg", "Files a rule of your "
+         "global excludes file leaves out (core.excludesFile, usually ~/.config/git/ignore): in every "
+         "repository of yours, nobody else has the rule", Kind.IGNORED),
 )
-DELETED_BOX = _box(Tier.REST, REMOVED, "Deleted earlier", "×", "Files the current branch's history deleted and "
+DELETED_BOX = _box(Tier.REST, REMOVED, "Deleted earlier", "der", "Files the current branch's history deleted and "
                    "that are not there now (each with its deletion); read only while this is on", Kind.DELETED)
 
 
@@ -281,18 +313,25 @@ def box_on(f: Filter, box: Box) -> bool:
     """Whether `box` is ticked for filter `f`."""
     if box.kind is Kind.CHANGES:
         return Kind.CHANGES in f.kinds and box.key in f.changes
+    if box.kind is Kind.IGNORED:
+        return Kind.IGNORED in f.kinds and box.key in f.ignored
     return box.kind in f.kinds
 
 
 def filter_of(f: Filter, boxes: Iterable[Box], ticked: set[str]) -> Filter:
     """`f` with the kinds and change boxes of the `ticked` boxes (the name filter
-    kept): the changed files' kind is on while any of their boxes is."""
+    kept): the changed files' kind is on while any of their boxes is, the ignored
+    files' likewise (none ticked: all three kept, the kind off)."""
     boxes = tuple(boxes)
-    kinds = {box.kind for box in boxes if box.key in ticked and box.kind is not Kind.CHANGES}
+    split = (Kind.CHANGES, Kind.IGNORED)
+    kinds = {box.kind for box in boxes if box.key in ticked and box.kind not in split}
     changes = frozenset(box.key for box in boxes if box.key in ticked and box.kind is Kind.CHANGES)
     if changes:
         kinds.add(Kind.CHANGES)
-    return replace(f, kinds=frozenset(kinds), changes=changes)
+    ignored = frozenset(box.key for box in boxes if box.key in ticked and box.kind is Kind.IGNORED)
+    if ignored:
+        kinds.add(Kind.IGNORED)
+    return replace(f, kinds=frozenset(kinds), changes=changes, ignored=ignored or IGNORED_BOXES)
 
 
 def shows_every_kind(f: Filter, boxes: Iterable[Box]) -> bool:
@@ -321,10 +360,12 @@ def box_counts(changes: Iterable[FileChange], name_filter: Filter, read: set[Kin
             for key in change_boxes(change):
                 result[key] = result.get(key, 0) + 1
     per_kind = counts(shown, Filter())
+    per_ignored = Counter(ignored_key(c) for c in shown if kind_of(c) is Kind.IGNORED)
     for box in (*BOXES, DELETED_BOX):
         if box.kind is not Kind.CHANGES:
             known = box.kind is Kind.UNTRACKED or box.kind in read
-            result[box.key] = per_kind[box.kind] if known else None
+            number = per_ignored[box.key] if box.kind is Kind.IGNORED else per_kind[box.kind]
+            result[box.key] = number if known else None
     return result
 
 
@@ -336,8 +377,8 @@ def ticked_counts(boxes: Iterable[Box], f: Filter, number: dict[str, int | None]
 
 
 def ticked_words(items: Iterable[tuple[Box, int]]) -> str:
-    """The summary for screen readers and its tooltip: "12 Modified (M), to work on;
-    3 Added (A), ready to commit"; "No files in the ticked boxes" when empty."""
+    """The summary for screen readers and its tooltip: "12 Modified (mod), to work
+    on; 3 Added (add), ready to commit"; "No files in the ticked boxes" when empty."""
     words = [f"{n} {box.text}, {TIER_TITLES[box.tier].lower()}" for box, n in items]
     return "; ".join(words) if words else "No files in the ticked boxes"
 

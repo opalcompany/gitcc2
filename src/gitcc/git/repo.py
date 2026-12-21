@@ -13,7 +13,7 @@ import os
 import re
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -22,7 +22,7 @@ from gi.repository import GObject
 
 from gitcc import config, datadir
 
-from . import parsers
+from . import modules, overview, parsers
 from .branches import (
     FULL_ID,
     cherry_pick_args,
@@ -47,6 +47,7 @@ from .file_versions import (
     parse_ls_tree_blob,
     use_version_loss,
 )
+from .ignore import ignore_scope
 from .init_ops import check_identity, check_remote_name, check_remote_url
 from .merge import Strategy, default_merge_message, merge_args, merge_blocked, overwrite_refused
 from .models import (
@@ -59,6 +60,7 @@ from .models import (
     CompareCommit,
     DeletePlan,
     FileContent,
+    IGNORED_SHARED,
     FileChange,
     Identity,
     LogEntry,
@@ -114,6 +116,10 @@ MAX_HISTORY = 500
 # Commit page, Ignored filter: an ignored folder with more files than this is one
 # entry ("node_modules/ · 48210 files"), not one row per file.
 IGNORED_FOLDER_LIMIT = 5000
+
+# Repository page (M35): distances read at the same time, and remembered at most.
+DISTANCE_JOBS = 4
+DISTANCE_CACHE_MAX = 20_000
 
 _OBJECT_ID = re.compile(r"[0-9a-f]{4,64}")
 
@@ -286,6 +292,12 @@ class Repo(GObject.Object):
         # Set when a check found that git now works on another folder than `root`
         # (_check_worktree): from then on every command is refused.
         self.worktree_moved: str | None = None
+        # Repository page (M35): ahead/behind by pair of commit ids; commits never
+        # change, so an entry never goes stale (only grows: cleared past a size).
+        self._distances: dict[tuple[str, str], tuple[int, int]] = {}
+        # The Repository page's modules (M36): trees and their findings never change.
+        self._trees: dict[str, tuple[modules.Entry, ...]] = {}
+        self._modules: dict[str, frozenset[str]] = {}
 
     # -- opening ------------------------------------------------------------
 
@@ -924,13 +936,15 @@ class Repo(GObject.Object):
             rules.update(parsers.parse_check_ignore(result.stdout, batch))
         return rules
 
-    def _rule_note(self, rule: tuple[str, str, str] | None) -> tuple[str | None, str | None]:
-        """("ignored by .gitignore:7 *.jar", absolute path of that file)."""
+    def _rule_note(self, rule: tuple[str, str, str] | None) -> tuple[str | None, str | None, str]:
+        """("ignored by .gitignore:7 *.jar", absolute path of that file, where the
+        rule is: models.IGNORED_*)."""
         if rule is None:
-            return "ignored", None
+            return "ignored", None, IGNORED_SHARED
         source, line, pattern = rule
         path = Path(source) if os.path.isabs(source) else self.root / source
-        return f"ignored by {source}:{line} {pattern}", str(path)
+        return (f"ignored by {source}:{line} {pattern}", str(path),
+                ignore_scope(path, self.root, self.exclude_path))
 
     async def ignored_files(self, folder_limit: int = IGNORED_FOLDER_LIMIT) -> tuple[FileChange, ...]:
         """Every ignored file, each with the rule that ignores it. Ignored folders are
@@ -955,11 +969,11 @@ class Repo(GObject.Object):
         rules = await self._ignore_rules(files + [folder.rstrip("/") for folder, _n in big])
         result = []
         for path in files:
-            note, source = self._rule_note(rules.get(path))
-            result.append(FileChange(path, "!", "!", "ignored", note=note, source=source))
+            note, source, scope = self._rule_note(rules.get(path))
+            result.append(FileChange(path, "!", "!", "ignored", note=note, source=source, ignored_by=scope))
         for folder, count in big:
-            note, source = self._rule_note(rules.get(folder.rstrip("/")) or rules.get(folder))
-            result.append(FileChange(folder, "!", "!", "ignored", source=source,
+            note, source, scope = self._rule_note(rules.get(folder.rstrip("/")) or rules.get(folder))
+            result.append(FileChange(folder, "!", "!", "ignored", source=source, ignored_by=scope,
                                      note=f"{note} · ignored folder with {count} file{'s' if count != 1 else ''}, "
                                           "not listed one by one"))
         return tuple(result)
@@ -1202,6 +1216,94 @@ class Repo(GObject.Object):
         result = await self.git("rev-list", "--left-right", "--count", f"{a}...{b}", "--")
         left, right = result.text.split()
         return int(left), int(right)
+
+    async def _cached_distance(self, a: str, b: str) -> overview.Distance | None:
+        """`_ahead_behind` of two commit ids, remembered (commits never change); None
+        when git cannot tell (a commit gone meanwhile)."""
+        self._check_oid(a)
+        self._check_oid(b)
+        if (a, b) not in self._distances:
+            if len(self._distances) > DISTANCE_CACHE_MAX:
+                self._distances.clear()
+            try:
+                self._distances[(a, b)] = await self._ahead_behind(a, b)
+            except (GitError, ValueError):
+                return None
+        return overview.Distance(*self._distances[(a, b)])
+
+    async def _tree_entries(self, oid: str) -> tuple[modules.Entry, ...]:
+        """`git ls-tree -z <oid>` (a commit's root tree, or a tree), remembered by id:
+        branches share most folders, each is read once. A query; never the disk."""
+        self._check_oid(oid)
+        if oid not in self._trees:
+            if len(self._trees) > DISTANCE_CACHE_MAX:
+                self._trees.clear()
+            result = await self.git("ls-tree", "-z", oid)
+            self._trees[oid] = modules.parse_tree(result.text)
+        return self._trees[oid]
+
+    async def branch_modules(self, commits: Iterable[str]) -> dict[str, frozenset[str]]:
+        """The modules (M36, modules.find_modules) of each commit id given (the
+        Repository page's rows' newest commits), remembered by commit id; a commit
+        git cannot read gives no modules rather than failing the page."""
+        result = {}
+        for commit in dict.fromkeys(commits):
+            if commit not in self._modules:
+                if len(self._modules) > DISTANCE_CACHE_MAX:
+                    self._modules.clear()
+                try:
+                    self._modules[commit] = await modules.find_modules(self._tree_entries, commit)
+                except (GitError, ValueError):
+                    result[commit] = frozenset()
+                    continue
+            result[commit] = self._modules[commit]
+        return result
+
+    async def branch_overview(self) -> overview.Overview:
+        """The Repository page's table (M35, owner 2026-12-19): every local branch
+        and every branch of the selected remote, paired (overview.pair_rows); each
+        row's newest side against the default branch and every protected branch
+        that exists (overview.measures; owner 2026-12-19), the local side against its
+        upstream (on any remote), and the protected branches that hold it. Queries
+        only; distances read at most DISTANCE_JOBS at a time."""
+        state = self.state or await self.refresh()
+        remote = state.selected_remote
+        scopes = ["refs/heads"] + ([f"refs/remotes/{remote}"] if remote else [])
+        listed = await self.git("for-each-ref", f"--format={overview.TIP_FORMAT}", *scopes)
+        tips = overview.parse_tips(listed.text)
+        remote_head = None
+        if remote:
+            head = await self.git("symbolic-ref", "-q", f"refs/remotes/{remote}/HEAD", check=False)
+            remote_head = head.text.strip() if head.returncode == 0 else None
+        protected = list(config.current()["safety.protected_branches"])
+        default = overview.default_ref(tips, remote, remote_head, protected)
+        stands_for = overview.protected_refs(tips, remote, protected)
+        merged: dict[str, set[str]] = {}
+        for name, ref in stands_for.items():
+            result = await self.git("for-each-ref", "--format=%(refname)", f"--merged={ref}", *scopes)
+            merged[name] = set(result.text.split("\n")) - {""}
+        oid_of = {t.ref: t.oid for t in tips}
+        measures = overview.measures(default, stands_for)
+        jobs = asyncio.Semaphore(DISTANCE_JOBS)
+
+        async def counted(row: overview.BranchRow) -> overview.BranchRow:
+            async with jobs:
+                vs = []
+                for measure in measures:  # a branch is never measured against itself
+                    vs.append(None if measure in row.refs else
+                              await self._cached_distance(row.newest.oid, oid_of[measure]))
+                vs_upstream = None
+                if row.local is not None and row.local.upstream:
+                    upstream = oid_of.get(row.local.upstream) or await self._commit_of(
+                        row.local.upstream, missing_ok=True)
+                    if upstream:
+                        vs_upstream = await self._cached_distance(row.local.oid, upstream)
+            return overview.with_counts(row, tuple(vs), vs_upstream,
+                                        overview.merged_names(row, merged, stands_for))
+
+        rows = await asyncio.gather(*(counted(row) for row in
+                                      overview.pair_rows(tips, remote, state.status.header.head)))
+        return overview.Overview(tuple(rows), remote, default, tuple(stands_for), measures)
 
     async def _distance_to_protected(self, tip: str, state: RepoState) -> tuple[tuple[str, int, int], ...]:
         """How far `tip` is from each protected branch that exists here, local first,
@@ -1835,8 +1937,17 @@ class Repo(GObject.Object):
             truncated=truncated,
         )
 
+    async def merge_ids(self, source: str) -> tuple[str | None, str | None]:
+        """(current branch's id, `source`'s id) now, None where there is none: what
+        `merge(expected=)` compares (the group merge checks every project first)."""
+        await self._validate_branch(source)
+        ref = await self._source_ref(source)
+        head, tip = await asyncio.gather(self._commit_of("HEAD", missing_ok=True),
+                                         self._commit_of(ref, missing_ok=True))
+        return head, tip
+
     async def merge(self, source: str, strategy: Strategy, branch: str | None = None,
-                    message: str | None = None) -> bool:
+                    message: str | None = None, *, expected: tuple[str, str] | None = None) -> bool:
         """Merge `source` into HEAD. True: done (for squash: changes staged, the user
         commits them). False: stopped with conflicts, which the user resolves.
         `message`: the merge commit's message (MERGE_COMMIT only, M33; through a
@@ -1847,7 +1958,13 @@ class Repo(GObject.Object):
         the current branch is not `branch` (the one the page showed, switched in a
         terminal meanwhile) or a merge cannot start now (merge.merge_blocked:
         uncommitted changes made since the dry run, an operation in progress).
+        `expected`: (current branch's id, source's id) the "Merge…" window showed;
+        refused when either moved since (a fetch or a commit in a terminal: commits
+        nobody saw would come in; security audit 2026-12-21, M2), as merge_into.
         """
+        if expected is not None:
+            for oid in expected:
+                self._check_oid(oid)
         await self._validate_branch(source)
         ref = await self._source_ref(source)
         state = await self.refresh()
@@ -1855,6 +1972,11 @@ class Repo(GObject.Object):
             raise ValueError(f"Nothing was merged: the current branch is now "
                              f"{state.head.head or 'a detached HEAD'}, not {branch}. "
                              "Check the Branches page, then merge again.")
+        if expected is not None:
+            if await self.merge_ids(source) != tuple(expected):
+                raise ValueError(f"Nothing was merged: {branch or 'the current branch'} or {source} changed "
+                                 "since the dry run (a commit or a fetch, for example in a terminal). "
+                                 "Check, then merge again.")
         if state.operation is Operation.MERGE:
             raise ValueError("Nothing was merged: a merge is already in progress. "
                              "Finish or abort it first.")

@@ -36,11 +36,13 @@ from gitcc.widgets.change_tree import TreeItem, build_tree, files_under
 from gitcc.widgets.change_tree_view import ChangeTreeView
 from gitcc.widgets.commit_rows import AllChangesRow, CommitRow
 from gitcc.widgets.diff_view import DiffView
+from gitcc.widgets.even_split import even_split
 from gitcc.widgets.menus import popup_menu_at
 from gitcc.widgets.remote_picker import remote_picker, update_remote_picker
 from gitcc.widgets.status_stack import StatusStack
 from gitcc.widgets.type_pills import fill_type_pills, type_pills_box
 from gitcc.widgets.wrap_box import WrapBox
+from gitcc.widgets.zoom_control import titled
 
 
 class PushPage(Adw.Bin):
@@ -85,8 +87,9 @@ class PushPage(Adw.Bin):
         self._commits.add_css_class("navigation-sidebar")
         self._commits.connect("row-selected", self._on_commit_selected)
         commits_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        commits_box.append(self._section_title("Outgoing commits"))
-        commits_box.append(Gtk.ScrolledWindow(child=self._commits, vexpand=True))
+        commits_scroll = Gtk.ScrolledWindow(child=self._commits, vexpand=True)
+        commits_box.append(titled(self._section_title("Outgoing commits"), commits_scroll, "Outgoing commits"))
+        commits_box.append(commits_scroll)
 
         self._tree = ChangeTreeView(
             checkable=False,
@@ -99,7 +102,7 @@ class PushPage(Adw.Bin):
         files_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         files_box.append(Gtk.Separator())
         self._files_title = self._section_title("Files")
-        files_box.append(self._files_title)
+        files_box.append(titled(self._files_title, self._tree, "Files"))
         files_box.append(self._tree)
 
         left = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL, start_child=commits_box,
@@ -112,6 +115,7 @@ class PushPage(Adw.Bin):
                          end_child=panel(self._diff, start=layout.INNER, end=0),
                          position=420, shrink_start_child=False, shrink_end_child=False,
                          margin_start=layout.PAGE_MARGIN, margin_end=layout.PAGE_MARGIN)
+        even_split(body)  # half and half at the start (owner, 2026-12-19); 420 until then
 
         # A blocked push is said once, with the button that solves it (F2, M5).
         self._stack = StatusStack(body, "go-up-symbolic", "Listing the outgoing commits…")
@@ -216,6 +220,11 @@ class PushPage(Adw.Bin):
 
     def set_repo(self, repo: Repo | None) -> None:
         self._repo = repo
+        # A list still loading for the previous repository is dropped when it ends,
+        # and its plan goes: never its commits or push URLs under this one (security
+        # audit 2026-12-21; switching repository keeps the page since 2026-12-19).
+        self._load_token += 1
+        self._plan = PushPlan(blocked="No repository open." if repo is None else "Reading the repository…")
         self._push_when_loaded = None  # a shortcut pressed for another repository
         self._read_urls = None
         self._outgoing = None

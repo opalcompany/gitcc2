@@ -490,8 +490,8 @@ class GroupRepo(GObject.Object):
                 problems.append((m.label, explain(exc)))
         return GroupMergePreview(source, tuple(previews), tuple(missing), tuple(problems))
 
-    async def merge(self, source: str, strategy: Strategy,
-                    message: str | None = None) -> list[tuple[str, MergeOutcome]]:
+    async def merge(self, source: str, strategy: Strategy, message: str | None = None,
+                    ids: Mapping[str, tuple[str, str]] | None = None) -> list[tuple[str, MergeOutcome]]:
         """Merge `source` in every project that has something to bring, all or
         nothing (owner, 2026-12-04): every project checked and dry-run again first
         (no conflicts anywhere, nothing in the way, each on the group's branch); then
@@ -500,6 +500,10 @@ class GroupRepo(GObject.Object):
         H3), the failing one too when the merge stopped on conflicts (if git refused,
         it changed nothing there), and GroupUndoneError says so. `message`: the
         merge commit's message in every project (M33), None for git's default.
+        `ids`: per project (group branch's id, source's id) the "Merge…" window
+        showed (security audit 2026-12-21, M2): every project that would merge is
+        compared before any runs; one that moved, or was not in the window, refuses
+        the whole merge with nothing changed.
         Returns what each merged project got."""
         for m in self.members:
             await m.repo.refresh()
@@ -514,14 +518,22 @@ class GroupRepo(GObject.Object):
         verdict_now = group_merge_verdict(preview, strategy, blocked)
         if not verdict_now.can_run:
             raise ValueError(f"Nothing was merged: {verdict_now.reason}")
+        if ids is not None:
+            moved = [label for label in verdict_now.projects
+                     if label not in ids or await self._member_obj(label).repo.merge_ids(source) != tuple(ids[label])]
+            if moved:
+                raise ValueError(f"Nothing was merged: {source} or {self.branch} changed since the dry run in "
+                                 + ", ".join(moved) + " (a commit or a fetch, for example in a terminal). "
+                                 "Check, then merge again.")
         steps: list[tuple[Member, str]] = []
         outcomes = []
         try:
             for label in verdict_now.projects:
                 m = self._member_obj(label)
                 before = (await m.repo.head_commit())[0]
+                expected = tuple(ids[label]) if ids is not None else None
                 try:
-                    done = await m.repo.merge(source, strategy, self.branch, message)
+                    done = await m.repo.merge(source, strategy, self.branch, message, expected=expected)
                 except (GitError, ValueError) as exc:
                     await self._undo(steps, "merge", label, explain(exc))  # git changed nothing here
                 if not done:

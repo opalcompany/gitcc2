@@ -197,8 +197,8 @@ def test_merge_goes_through_the_merge_window():
     assert '"merge-requested": (' not in page and '"overwrite-requested": (' not in page
     chosen = method_body("_on_merge_chosen")
     assert "self._branches_page.begin_action()" in chosen
-    assert ("self._run(lambda: self._merge(facts.source, option.strategy, facts.current, message), then=after)"
-            in chosen)
+    assert "self._merge(facts.source, option.strategy, facts.current, message, shown)" in chosen
+    assert "(facts.target_oid, facts.comparison.tip)" in chosen  # the ids shown (audit 2026-12-21, M2)
     assert "self._run(lambda: self._confirm_overwrite(facts.source))" in chosen
     opened = method_body("_open_merge_window")
     assert ('window.connect("chosen", lambda w, option: self._on_merge_chosen(w.facts, option, w.message, w.then))'

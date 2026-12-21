@@ -52,7 +52,10 @@ class FileChange:
     without changes. `note` says more about it (the rule that ignores it, "git does
     not look at it"); `source` is the absolute path of the file holding that rule;
     `unwatched` marks a tracked file git is told not to look at (assume-unchanged,
-    skip-worktree): its changes show nowhere else.
+    skip-worktree): its changes show nowhere else. `ignored_by` says where an
+    ignored file's rule is (owner, 2026-12-19): IGNORED_LOCAL `.git/info/exclude`
+    (this copy only), IGNORED_SHARED a `.gitignore` (everyone; also when the rule
+    is unknown), IGNORED_GLOBAL the user's global excludes file (every repository).
 
     Also used for changes between two commits (`git diff --name-status`): the
     status letter is then in `index` and `worktree` is '.'. Kind "history" (letter
@@ -69,6 +72,7 @@ class FileChange:
     note: str | None = None
     source: str | None = None
     unwatched: bool = False
+    ignored_by: str = "shared"  # IGNORED_SHARED; see the docstring
 
     @property
     def is_untracked(self) -> bool:
@@ -117,6 +121,29 @@ class FileChange:
             if code not in (".", " "):
                 return code
         return "M"
+
+    @property
+    def code(self) -> str:
+        """The three-letter code a file row ends with (owner, 2026-12-19: clearer
+        than one letter): CODES of its letter, with "+" when part of the change is
+        staged and part not ("mod+": only the staged part goes into the commit)."""
+        if self.kind == "ignored":
+            return IGNORED_CODES.get(self.ignored_by, CODES["!"])
+        code = CODES.get(self.letter, self.letter)
+        return f"{code}+" if self.has_staged and self.has_unstaged else code
+
+
+# Status letter -> the code shown on file rows, filter boxes and folder summaries
+# (owner, 2026-12-19). `letter` stays git's letter for the logic.
+CODES = {
+    "M": "mod", "A": "add", "D": "del", "R": "ren", "T": "typ", "C": "cpy", "U": "cnf",
+    "?": "new", "!": "ign", "=": "nch", "S": "skp", "×": "der", "H": "trn",
+}
+
+# Where an ignored file's rule is (FileChange.ignored_by), in the owner's order:
+# this copy only, everyone, every repository of the user.
+IGNORED_LOCAL, IGNORED_SHARED, IGNORED_GLOBAL = "local", "shared", "global"
+IGNORED_CODES = {IGNORED_LOCAL: "exl", IGNORED_SHARED: "ign", IGNORED_GLOBAL: "exg"}
 
 
 @dataclass(frozen=True)

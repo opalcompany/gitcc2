@@ -18,19 +18,23 @@ from gitcc.widgets.change_tree import CheckState, FolderNode, TreeItem, file_col
 from gitcc.widgets.menus import popup_menu_at
 from gitcc.widgets.status_stack import set_status
 
+# By the row's code (owner, 2026-12-19: three letters, models.CODES); "mod+" as "mod".
 _LETTER_CLASSES = {
-    "M": "accent",
-    "T": "accent",
-    "R": "accent",
-    "A": "success",
-    "D": "error",
-    "U": "error",
-    "?": "dim-label",
-    "H": "warning",  # Push page: sent inside the commits, absent from the final state
-    "!": "dim-label",  # ignored (Commit page filter)
-    "S": "warning",  # git does not look at this file (assume-unchanged, skip-worktree)
-    "=": "dim-label",  # unchanged (owner, 2026-12-08: every row ends with its box's symbol)
-    "×": "dim-label",  # deleted in the branch's history (Files page)
+    "mod": "accent",
+    "typ": "accent",
+    "ren": "accent",
+    "cpy": "success",
+    "add": "success",
+    "del": "error",
+    "cnf": "error",
+    "new": "dim-label",
+    "trn": "warning",  # Push page: sent inside the commits, absent from the final state
+    "exl": "dim-label",  # ignored by .git/info/exclude (owner, 2026-12-19)
+    "ign": "dim-label",  # ignored by a .gitignore
+    "exg": "dim-label",  # ignored by the global excludes file
+    "skp": "warning",  # git does not look at this file (assume-unchanged, skip-worktree)
+    "nch": "dim-label",  # unchanged (owner, 2026-12-08: every row ends with its box's symbol)
+    "der": "dim-label",  # deleted in the branch's history (Files page)
 }
 
 # The file name's look by state (owner, 2026-12-04; change_tree.file_style): theme
@@ -95,7 +99,7 @@ class _Row(Gtk.Box):
         self._count.add_css_class("caption")
         self._count.add_css_class("dim-label")
         self._colored.append(self._count)
-        self._letter = Gtk.Label(width_chars=2)
+        self._letter = Gtk.Label(width_chars=4, xalign=0)  # "mod+": codes in one column
         self._letter.add_css_class("monospace")
         self._colored.append(self._letter)
 
@@ -176,8 +180,8 @@ class _Row(Gtk.Box):
         for css in set(_LETTER_CLASSES.values()):
             self._letter.remove_css_class(css)
         self._letter.set_label(item.letter)
-        if item.letter in _LETTER_CLASSES:
-            self._letter.add_css_class(_LETTER_CLASSES[item.letter])
+        if (css := _LETTER_CLASSES.get(item.letter.rstrip("+"))) is not None:
+            self._letter.add_css_class(css)
         self._render_count()
         self.render_highlight()
 
@@ -200,7 +204,7 @@ class _Row(Gtk.Box):
         if self._item is None or self._tree_row is None:
             return
         collapsed_folder = self._item.is_folder and not self._tree_row.get_expanded()
-        # Commit and Files trees: what the folder holds by letter ("18M 5?"), else a count.
+        # Commit and Files trees: what the folder holds by code ("18 mod · 5 new"), else a count.
         self._count.set_label(self._item.summary if self._view.kind_colors else str(self._item.file_count))
         self._count.set_visible(collapsed_folder)
 

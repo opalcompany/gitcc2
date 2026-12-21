@@ -112,6 +112,10 @@ def load_libraries() -> tuple[list[Failure], bool]:
     """Select and load GTK 4, libadwaita 1 and GtkSourceView 5 (gi.require_version),
     then check their versions. Returns (failures, gtk_usable): with gtk_usable
     False no GTK window can show the message."""
+    # macOS: Homebrew's typelibs found without the README's manual export
+    # (owner, 2026-12-19: easier to try); before gi reads the variable.
+    if (typelibs := system.homebrew_typelib_path()) is not None:
+        os.environ["GI_TYPELIB_PATH"] = typelibs
     try:
         import gi
     except ImportError:
@@ -141,7 +145,7 @@ def run(git_output: Callable[[], str | None] = git_version_output) -> bool:
     """True when everything is fine; otherwise reports and returns False."""
     if system.platform() == system.OTHER:
         _report([Failure("Operating system", system.platform_name(), "Linux or macOS",
-                         "gitcc does not support this system (Windows is not supported).")], False)
+                         system.WINDOWS_HINT)], False)
         return False
     failures, gtk_usable = load_libraries()
     git = check_git_version(git_output())
@@ -151,6 +155,81 @@ def run(git_output: Callable[[], str | None] = git_version_output) -> bool:
         _report(failures, gtk_usable)
         return False
     return True
+
+
+# -- `gitcc --check` (owner, 2026-12-19: let others try gitcc on their system) -------
+#
+# Everything the start checks, printed without opening a window, so a tester can
+# paste it: versions and the kind of system only, never a path, a user or a
+# repository name.
+
+
+def library_versions() -> list[tuple[str, str]]:
+    """(component, version) of PyGObject and of the GTK libraries that load (after
+    load_libraries selected them); a library that does not load is left out (its
+    failure says why)."""
+    try:
+        import gi
+    except ImportError:
+        return []
+    versions = [("PyGObject", getattr(gi, "__version__", "unknown"))]
+    for namespace, version, component, _minimum in LIBRARIES:
+        try:
+            gi.require_version(namespace, version)
+            module = _library(namespace)
+        except (ValueError, ImportError):
+            continue
+        parts = [getattr(module, f"get_{part}_version", None) for part in ("major", "minor", "micro")]
+        versions.append((component, ".".join(str(f()) for f in parts) if all(parts) else version))
+    return versions
+
+
+def _library(namespace: str):
+    """The loaded GI module of LIBRARIES' `namespace` (plain imports: the source
+    scans refuse dynamic ones)."""
+    if namespace == "Gtk":
+        from gi.repository import Gtk
+        return Gtk
+    if namespace == "Adw":
+        from gi.repository import Adw
+        return Adw
+    from gi.repository import GtkSource
+    return GtkSource
+
+
+def report_lines(facts: list[tuple[str, str]], versions: list[tuple[str, str]],
+                 failures: list[Failure]) -> list[str]:
+    """The `--check` report: the facts ("System", "Display"…), each version with ✓
+    or ✗, then every failure with its fix, then the verdict."""
+    failed = {f.component for f in failures}
+    lines = [f"{name}: {value}" for name, value in facts]
+    lines += [f"{name}: {value} {'✗' if name in failed else '✓'}" for name, value in versions]
+    if failures:
+        lines += ["", "Missing or too old:"] + [f"• {f}" for f in failures]
+    else:
+        lines += ["", "Everything gitcc needs is there: start it with `uv run gitcc`."]
+    return lines
+
+
+def check_command(git_output: Callable[[], str | None] = git_version_output) -> int:
+    """`gitcc --check`: print the report; 0 when gitcc can start, else 1."""
+    from gitcc import VERSION
+
+    facts = [("gitcc", VERSION), ("Python", sys.version.split()[0]),
+             ("System", system.system_description()), ("Display", system.display_description())]
+    if system.platform() == system.OTHER:
+        failures = [Failure("Operating system", system.platform_name(), "Linux or macOS", system.WINDOWS_HINT)]
+        print("\n".join(report_lines(facts, [], failures)))
+        return 1
+    failures, _gtk_usable = load_libraries()
+    text = git_output()
+    version = parse_git_version(text) if text else None
+    versions = [("Git", _shown(version))] if version else []
+    git = check_git_version(text)
+    if git is not None:
+        failures.append(git)
+    print("\n".join(report_lines(facts, versions + library_versions(), failures)))
+    return 1 if failures else 0
 
 
 def _message(failures: list[Failure]) -> str:

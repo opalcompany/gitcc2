@@ -2,8 +2,9 @@
 
 (Not called platform.py, which would shadow the standard library module.)
 
-Supported: Linux (primary: Ubuntu 24.04+) and macOS (Homebrew). Windows is not:
-the process-safety rules of CLAUDE.md §3 rely on POSIX sessions and process groups.
+Supported: Linux (primary: Ubuntu 24.04+) and macOS (Homebrew). Windows only
+through WSL (Linux; owner, 2026-12-19): the process-safety rules of CLAUDE.md §3
+rely on POSIX sessions and process groups.
 The rest of the app never checks the operating system itself.
 
 Covers:
@@ -19,6 +20,8 @@ module, and the tests run without a display (and without gi.require_version).
 from __future__ import annotations
 
 import os
+import platform as _platform
+import re
 import shutil
 import signal
 import sys
@@ -131,9 +134,12 @@ def is_gvfs(path: Path) -> bool:
     return "/gvfs/" in text or "/.gvfs/" in text
 
 
-def network_path_warning(path: Path, system: str | None = None) -> str | None:
-    """A warning for a new repository on a path that is probably a network share."""
+def network_path_warning(path: Path, system: str | None = None, wsl: bool | None = None) -> str | None:
+    """A warning for a new repository on a path that is probably a network share,
+    or (WSL) on a Windows drive."""
     system = system or platform()
+    if system == LINUX and on_windows_drive(path, wsl):
+        return WINDOWS_DRIVE_REPOSITORY
     if system == LINUX and is_gvfs(path):
         return ("This is a GVFS path: Git on GVFS can be slow or unreliable. "
                 "A real mount (NFS/CIFS, e.g. under /mnt) works better.")
@@ -141,6 +147,78 @@ def network_path_warning(path: Path, system: str | None = None) -> str | None:
         return ("This folder is under /Volumes: if it is a network share, make sure it is "
                 "mounted whenever you push to it or clone from it.")
     return None
+
+
+def is_wsl(proc_version: str | None = None) -> bool:
+    """Linux inside Windows' WSL (owner, 2026-12-19: Windows users try gitcc there):
+    the kernel's version string names Microsoft."""
+    if proc_version is None:
+        if platform() != LINUX:
+            return False
+        try:
+            proc_version = Path("/proc/version").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+    return "microsoft" in proc_version.lower()
+
+
+_WINDOWS_DRIVE = re.compile(r"/mnt/[A-Za-z](/|$)")
+
+
+def on_windows_drive(path: Path, wsl: bool | None = None) -> bool:
+    """In WSL, a folder of a Windows drive (/mnt/c/…): Git is slow there and file
+    permissions (gitcc's private 0600 files) are not kept."""
+    wsl = is_wsl() if wsl is None else wsl
+    return wsl and _WINDOWS_DRIVE.match(str(path)) is not None
+
+
+WINDOWS_DRIVE_REPOSITORY = ("This repository is on a Windows drive (/mnt/…): Git is much slower there. "
+                            "Keep repositories in your WSL home folder (~/…); Windows still reaches "
+                            "them in File Explorer under Linux.")
+WINDOWS_DRIVE_DATA = ("is on a Windows drive (/mnt/…), which does not keep file permissions: "
+                      "gitcc's files there are not private. Choose a folder in your WSL home folder "
+                      "with \"Data folder\" in the console bar.")
+
+
+def homebrew_typelib_path(env: dict[str, str] | None = None, system: str | None = None,
+                          exists: Callable[[str], bool] = os.path.isdir) -> str | None:
+    """macOS: Homebrew's GObject typelib folder, for GI_TYPELIB_PATH when it is not
+    set (the README's manual `export`, done for the user). Only folders are looked
+    at; `brew` is never started (CLAUDE.md §3: gitcc starts only git). Apple
+    silicon first, then Intel."""
+    env = os.environ if env is None else env
+    if (system or platform()) != MACOS or env.get("GI_TYPELIB_PATH"):
+        return None
+    for prefix in ("/opt/homebrew", "/usr/local"):
+        folder = f"{prefix}/lib/girepository-1.0"
+        if exists(folder):
+            return folder
+    return None
+
+
+def system_description(os_release: dict[str, str] | None = None, wsl: bool | None = None) -> str:
+    """For `gitcc --check`: "Ubuntu 24.04.1 LTS (WSL)", "macOS 14.5"; no names or
+    paths of the user."""
+    if platform() == MACOS:
+        return f"macOS {_platform.mac_ver()[0] or '(unknown version)'}"
+    if platform() == LINUX:
+        values = _os_release() if os_release is None else os_release
+        name = values.get("PRETTY_NAME") or values.get("NAME") or "Linux"
+        return f"{name} (WSL)" if (is_wsl() if wsl is None else wsl) else name
+    return platform_name()
+
+
+def display_description(env: dict[str, str] | None = None) -> str:
+    """For `gitcc --check`: how a window would open (Wayland, X11, macOS's own), or
+    that it cannot (no display: an ssh session, or WSL without WSLg)."""
+    env = os.environ if env is None else env
+    if platform() == MACOS:
+        return "macOS"
+    if env.get("WAYLAND_DISPLAY"):
+        return "Wayland"
+    if env.get("DISPLAY"):
+        return "X11"
+    return "none: no window can open here (an ssh session, or WSL without WSLg: Windows 11 has it)"
 
 
 def _os_release(text: str | None = None) -> dict[str, str]:
@@ -197,7 +275,11 @@ def install_hint(component: str, system: str | None = None, os_release: dict[str
             return f"sudo dnf install {packages['fedora']}"
         return (f"Install {component} with your distribution's package manager "
                 f"(Fedora: {packages['fedora']}, Debian/Ubuntu: {packages['debian']}).")
-    return "This operating system is not supported (Linux and macOS only)."
+    return WINDOWS_HINT
+
+
+WINDOWS_HINT = ("This operating system is not supported directly. On Windows, run gitcc "
+                "inside WSL (Ubuntu): see \"Windows (WSL)\" in the README.")
 
 
 def primary_key_label() -> str:

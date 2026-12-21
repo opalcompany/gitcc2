@@ -334,8 +334,9 @@ class BranchesMixin:
         window.update(facts)
 
     def _on_merge_chosen(self, facts, option, message: str = "", then: frozenset = frozenset()) -> None:
-        """A way chosen in the "Merge…" window. A merge runs with the branch the window
-        showed (Repo.merge refuses if it changed, review (d)); the overwrite keeps its
+        """A way chosen in the "Merge…" window. A merge runs with the branch and the
+        two commit ids the window showed (Repo.merge refuses if any changed, review
+        (d), audit 2026-12-21 M2); the overwrite keeps its
         own confirmation, which lists every commit and file thrown away, read right
         before (Repo.overwrite_plan).
 
@@ -365,11 +366,14 @@ class BranchesMixin:
             if option.strategy is None:
                 self._run(self._confirm_group_overwrite(facts.source))
             else:
-                self._run(lambda: self._group_merge(group, facts.source, option.strategy, message), then=after)
+                self._run(lambda: self._group_merge(group, facts.source, option.strategy, message,
+                                                    facts.group.ids), then=after)
         elif option.strategy is None:
             self._run(lambda: self._confirm_overwrite(facts.source))
         else:
-            self._run(lambda: self._merge(facts.source, option.strategy, facts.current, message), then=after)
+            shown = (facts.target_oid, facts.comparison.tip) if facts.comparison and facts.target_oid else None
+            self._run(lambda: self._merge(facts.source, option.strategy, facts.current, message, shown),
+                      then=after)
 
     def _after_merge(self, facts, option, then: frozenset, message: str) -> None:
         """The ticks of the "Merge…" window, after a merge that succeeded (M33), as
@@ -472,16 +476,22 @@ class BranchesMixin:
             return False
         return await self._group_switch(group, facts.current)
 
-    async def _merge(self, source: str, strategy: Strategy, branch: str | None, message: str = "") -> bool:
-        """True when the merge went through (for the ticks that follow)."""
+    async def _merge(self, source: str, strategy: Strategy, branch: str | None, message: str = "",
+                     shown: tuple[str, str] | None = None) -> bool:
+        """True when the merge went through (for the ticks that follow). `shown`:
+        (current branch's id, source's id) the window showed (Repo.merge `expected`)."""
         if not self.repo:
             self._branches_page.set_busy(False)
+            return False
+        if shown is None:  # the window always has them once its dry run is done
+            self._branches_page.set_busy(False)
+            self.toast("Nothing was merged: the comparison is not ready yet. Open Merge… again.")
             return False
         repo = self.repo
         current = branch or "your branch"
         try:
             before = (await repo.head_commit())[0]  # for the toast: what the merge brought
-            done = await repo.merge(source, strategy, branch, message or None)
+            done = await repo.merge(source, strategy, branch, message or None, expected=shown)
         finally:
             self._branches_page.set_busy(False)
         if not done:
@@ -535,9 +545,13 @@ class BranchesMixin:
                                                strategy is Strategy.SQUASH, facts.on))
         return True
 
-    async def _group_merge(self, group: GroupRepo, source: str, strategy: Strategy, message: str = "") -> bool:
+    async def _group_merge(self, group: GroupRepo, source: str, strategy: Strategy, message: str = "",
+                           ids: tuple[tuple[str, str, str], ...] = ()) -> bool:
+        """`ids`: each project's (label, group branch's id, source's id) the window
+        showed; GroupRepo.merge refuses if any moved (audit 2026-12-21, M2)."""
         try:
-            outcomes = await group.merge(source, strategy, message or None)
+            shown = {label: (target_oid, source_oid) for label, target_oid, source_oid in ids}
+            outcomes = await group.merge(source, strategy, message or None, ids=shown)
         except GroupUndoneError as exc:
             self._show_group_undone(exc)
             return False
@@ -671,6 +685,18 @@ class BranchesMixin:
         source, kind = target
         ExplorerWindow(self, repo, source, destination, kind, side or None, oid or None,
                        on=state.head.head or "a detached HEAD").present()
+
+    def _on_repository_explore(self, _page, source: str) -> None:
+        """Explore… on a row of the Repository page (M35): the explorer (modal) on
+        that branch and the current one. The Branches page holds the explorer's two
+        branches, so it gets that branch as its left side; the window stays on the
+        Repository page (owner, 2026-12-19: no jump to Branches)."""
+        if self.repo is None or not source:
+            return
+        self._branches_page.show_merge(source)
+        target = self._branches_page.explore_source()
+        if target is not None and target[0] == source:
+            self._on_explore_requested(self._branches_page, "", "")
 
     def _on_group_explore_requested(self, _page, side: str, project: str, oid: str) -> None:
         """The explorer in group mode (step B): every project's commits, each commit

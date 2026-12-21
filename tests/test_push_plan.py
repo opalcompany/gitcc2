@@ -253,3 +253,22 @@ def test_extension_summary_shows_every_type_and_marks_sensitive_ones():
     assert sensitive == {".pem", ".env"}  # "without extension" is never a sensitive type
     assert "(may hold secrets)" in summary.tooltip()
     assert not any(t.sensitive for t in extension_summary(many, None).types)
+
+
+def test_push_page_drops_a_list_still_loading_for_the_previous_repository():
+    """Switching repository keeps the page (2026-12-19): a list of outgoing commits
+    still loading for the previous repository must not land under the new one with
+    its commits and push URLs, and its plan must not stay (security audit
+    2026-12-21). set_repo makes the running load stale (its token) and drops the
+    plan."""
+    import ast
+
+    path = Path(__file__).parents[1] / "src" / "gitcc" / "widgets" / "push_page.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    body = next(ast.get_source_segment(path.read_text(encoding="utf-8"), node) for node in ast.walk(tree)
+                if isinstance(node, ast.FunctionDef) and node.name == "set_repo")
+    assert "self._load_token += 1" in body
+    assert "self._plan = PushPlan(blocked=" in body
+    load = next(ast.get_source_segment(path.read_text(encoding="utf-8"), node) for node in ast.walk(tree)
+                if isinstance(node, ast.AsyncFunctionDef) and node.name == "_load_outgoing")
+    assert load.count("if token == self._load_token:") == 2  # both endings check it

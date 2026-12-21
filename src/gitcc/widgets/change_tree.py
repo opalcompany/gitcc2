@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 
 from gi.repository import Gio, GObject
 
-from gitcc.git.models import FileChange
+from gitcc.git.models import CODES, IGNORED_CODES, FileChange
 from gitcc.widgets.commit_filter import color_of, strongest
 
 
@@ -94,12 +94,13 @@ class FolderNode:
 
     @property
     def letter_summary(self) -> str:
-        """Its files counted by the letter their rows end with, "18M 5? 400=" (owner,
-        2026-12-08: a folder says what it holds, not only how many)."""
-        counted = Counter(file.change.letter for file in self.iter_files())
-        ordered = [letter for letter in LETTER_ORDER if letter in counted]
-        ordered += sorted(letter for letter in counted if letter not in LETTER_ORDER)
-        return " ".join(f"{counted[letter]}{letter}" for letter in ordered)
+        """Its files counted by the code their rows end with, "18 mod · 5 new · 400 nch"
+        (owner, 2026-12-08: a folder says what it holds, not only how many; codes
+        since 2026-12-19). "mod+" right after "mod"."""
+        counted = Counter(file.change.code for file in self.iter_files())
+        rank = {code: i for i, code in enumerate(CODE_ORDER)}
+        ordered = sorted(counted, key=lambda code: (rank.get(code.rstrip("+"), len(rank)), code))
+        return " · ".join(f"{counted[code]} {code}" for code in ordered)
 
     @property
     def color(self) -> str | None:
@@ -151,6 +152,9 @@ class FolderNode:
 # The order of a folder's counts by letter: conflicts, changes, new, ignored, gone,
 # unchanged (the most urgent first, as the folder colors).
 LETTER_ORDER = ("U", "M", "A", "D", "R", "T", "C", "H", "?", "!", "×", "=", "S")
+# Ignored files by where their rule is: exl, ign, exg (owner, 2026-12-19).
+CODE_ORDER = tuple(code for letter in LETTER_ORDER
+                   for code in (IGNORED_CODES.values() if letter == "!" else (CODES[letter],)))
 
 # File rows' color ends at this share of the tree's width, all at the same place
 # whatever their depth; folders' runs to the end (owner, 2026-12-08: folders stand
@@ -209,8 +213,12 @@ def _tooltip(node: FolderNode | FileNode) -> str:
         return f"{node.path}\n{c.note}"
     if c.is_untracked and c.path.endswith("/"):
         return f"{node.path}\nanother Git repository inside this one: gitcc does not look into it"
+    # "mod+" (owner, 2026-12-19): the "+" said in words.
+    partly = "\npartly staged: only the staged part goes into the commit" if c.has_staged and c.has_unstaged else ""
     if c.orig_path:
-        return f"{node.path}\nrenamed from {c.orig_path}"
+        return f"{node.path}\nrenamed from {c.orig_path}{partly}"
+    if partly:
+        return f"{node.path}{partly}"
     if c.is_conflicted:
         return f"{node.path}\nconflict: resolve it in your editor, then stage it"
     if c.is_untracked:
@@ -248,7 +256,7 @@ class TreeItem(GObject.Object):
         self.style = ""  # file_style(); "" for a folder
         self.change: FileChange | None = None  # files only
         self.color: str | None = None  # color key of its kind; a folder's strongest one
-        self.summary = ""  # a folder's files by letter ("18M 5?"); "" for a file
+        self.summary = ""  # a folder's files by code ("18 mod · 5 new"); "" for a file
         self.dirty = False  # the row shows a state the user just clicked, not git's
         self.seen_generation = -1  # used by the view to track expansion changes
         self.update(node, notify=False)
@@ -261,7 +269,7 @@ class TreeItem(GObject.Object):
         folder = isinstance(node, FolderNode)
         values = (
             node.check_state,
-            "" if folder else node.change.letter,
+            "" if folder else node.change.code,
             node.file_count,
             _tooltip(node),
             node.stage_paths(),

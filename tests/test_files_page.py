@@ -87,10 +87,14 @@ def test_worktree_content_stays_in_the_work_tree(setup, tmp_path):
 
 def test_ls_tree_blob():
     """The object id of the file on a branch, or None when it is not there (ls-tree
-    prints nothing); a tab or space in the file name does not confuse it."""
+    prints nothing); a tab or space in the file name does not confuse it. A folder
+    or a submodule at that path is no version of the file: "Use this version…"
+    must never bring back a whole folder in its place (security audit 2026-12-21)."""
     blob = "a" * 40
     assert parse_ls_tree_blob(f"100644 blob {blob}\tmy file.txt\0".encode()) == blob
     assert parse_ls_tree_blob(b"") is None
+    assert parse_ls_tree_blob(f"040000 tree {blob}\tmy file.txt\0".encode()) is None
+    assert parse_ls_tree_blob(f"160000 commit {blob}\tmy file.txt\0".encode()) is None
 
 
 def test_version_words_and_rows():
@@ -381,14 +385,15 @@ def test_file_panel_is_the_one_copy():
 def test_workspace_is_one_page_for_every_file():
     """M27 (owner, 2026-12-13): the Commit and Files pages are one, Workspace; no
     page is left behind that a shortcut or a "Show in…" could still open. The
-    switcher is Workspace · Push · Branches · Init on Alt+1…4; every "Show in
-    Workspace" lands there with the file revealed; Deleted earlier is a box of its
-    filters; "Show history" opens the History tab, never another page."""
+    switcher is Workspace · Push · Branches · Repository · Init on Alt+1…5 (M35);
+    every "Show in Workspace" lands there with the file revealed; Deleted earlier
+    is a box of its filters; "Show history" opens the History tab, never another
+    page."""
     from gitcc import shortcuts
     root = Path(__file__).resolve().parent.parent / "src" / "gitcc"
     accels = shortcuts.accelerators()
-    assert [accels[f"win.page::{p}"] for p in ("workspace", "push", "branches", "init")] == [
-        ["<Alt>1"], ["<Alt>2"], ["<Alt>3"], ["<Alt>4"]]
+    assert [accels[f"win.page::{p}"] for p in ("workspace", "push", "branches", "repository", "init")] == [
+        ["<Alt>1"], ["<Alt>2"], ["<Alt>3"], ["<Alt>4"], ["<Alt>5"]]
     assert "win.page::commit" not in accels and "win.page::files" not in accels
     every = "\n".join(p.read_text(encoding="utf-8") for p in root.rglob("*.py"))
     for old in ('set_visible_child_name("commit")', 'set_visible_child_name("files")', "_files_page",

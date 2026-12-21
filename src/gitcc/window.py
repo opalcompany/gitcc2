@@ -3,7 +3,7 @@ toasts. See CLAUDE.md §4.1–§4.3, §4.9, §4.10. Its methods by area are in g
 (mixins, refactoring R4); this file builds the window and holds all of its state.
 
 Layout (top to bottom, milestone 21):
-    Adw.HeaderBar      repo menu · [Commit | Push | Branches | Init] · [fetch|pull|push] menu
+    Adw.HeaderBar      repo menu · [Workspace | Push | Branches | Repository | Init] · [fetch|pull|push] menu
     context band       ContextBand, one row (M29): IdentityBox, then BranchBar (or
                        GroupBar) with the remote chip; a remote warning line under it;
                        hidden on the Init page and when no repository is open
@@ -44,6 +44,7 @@ from gitcc.widgets.layout_report import LayoutReport
 from gitcc.widgets.push_page import PushPage
 from gitcc.widgets.repo_groups_ui import RepoGroupsController
 from gitcc.widgets.repo_list import GroupDot
+from gitcc.widgets.repository_page import RepositoryPage
 from gitcc.widgets.workspace_page import WorkspacePage
 from gitcc.win.branches import BranchesMixin
 from gitcc.win.commit import CommitMixin
@@ -312,6 +313,9 @@ class MainWindow(RunMixin, TrustMixin, LifecycleMixin, MenuMixin, GroupModeMixin
         branch_style.set_page_tint(self._workspace_page, BranchKind.CURRENT)
         branch_style.set_page_tint(self._push_holder, BranchKind.REMOTE)
         self._branches_page = BranchesPage()
+        # Every branch in one table (M35): read-only, its steps on the other pages.
+        self._repository_page = RepositoryPage()
+        self._repository_page.connect("explore-requested", self._on_repository_explore)
         self._init_page = InitPage()
         self._workspace_page.connect("stage-requested", lambda _p, paths: self._on_stage_requested(paths))
         self._workspace_page.connect("unstage-requested", lambda _p, paths: self._run_on_target("unstage", paths))
@@ -343,6 +347,9 @@ class MainWindow(RunMixin, TrustMixin, LifecycleMixin, MenuMixin, GroupModeMixin
         )
         self._page_branches = self._stack.add_titled_with_icon(
             self._branches_page, "branches", "Branches", "gitcc-branch-symbolic"
+        )
+        self._page_repository = self._stack.add_titled_with_icon(
+            self._repository_page, "repository", "Repository", "view-list-symbolic"
         )
         self._stack.add_titled_with_icon(self._init_page, "init", "Init", "list-add-symbolic")
         self._stack.connect("notify::visible-child-name", lambda *_: self._on_page_changed())
@@ -441,7 +448,7 @@ class MainWindow(RunMixin, TrustMixin, LifecycleMixin, MenuMixin, GroupModeMixin
             # Milestone 22, M3–M8: every part has its narrow layout.
             self._narrow = on
             for part in (self._context_band, self._workspace_page, self._push_page, self._group_push_page,
-                         self._branches_page, self._console):
+                         self._branches_page, self._repository_page, self._console):
                 part.set_narrow(on)
             self._status.set_narrow(on)
             self._update_switches()
@@ -545,7 +552,7 @@ class MainWindow(RunMixin, TrustMixin, LifecycleMixin, MenuMixin, GroupModeMixin
     # =========================================================================
 
     def _show_page(self, name: str) -> None:
-        """Alt+1…4. Pages that need a repository stay where they are without one."""
+        """Alt+1…5. Pages that need a repository stay where they are without one."""
         if name == "init" or self.repo is not None:
             self._stack.set_visible_child_name(name)
 
@@ -562,7 +569,7 @@ class MainWindow(RunMixin, TrustMixin, LifecycleMixin, MenuMixin, GroupModeMixin
         # Initial focus per page (F18): keyboard users start where the work is.
         push = self._group_push_page if self._group is not None else self._push_page
         page = {"workspace": self._workspace_page, "push": push, "branches": self._branches_page,
-                "init": self._init_page}.get(
+                "repository": self._repository_page, "init": self._init_page}.get(
                     self._stack.get_visible_child_name())
         if page is not None and self.repo is not None or page is self._init_page:
             GLib.idle_add(lambda: page.focus_default() and False)
@@ -576,6 +583,7 @@ class MainWindow(RunMixin, TrustMixin, LifecycleMixin, MenuMixin, GroupModeMixin
             self._workspace_page.update(state)
         self._push_page.update(state)
         self._branches_page.update(state)
+        self._repository_page.update(state)
         self._init_page.set_open_branch(state.head.head if state and not state.head.detached else None)
 
         if state is not None:

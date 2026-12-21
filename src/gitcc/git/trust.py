@@ -41,7 +41,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .urls import allowed_transports
+from .urls import allowed_transports, redact
 
 REPO_SCOPES = ("local", "worktree")
 
@@ -274,7 +274,7 @@ class RepoPrograms:
 
     def summary(self) -> str:
         """Short list for the banner: "filter.lfs.clean, core.sshcommand"."""
-        keys = [s.key for s in (*self.settings, *self.unknown, *self.includes)]
+        keys = [redact(s.key) for s in (*self.settings, *self.unknown, *self.includes)]
         parts = keys[:3]
         if len(keys) > 3:
             parts.append(f"{len(keys) - 3} more settings")
@@ -282,7 +282,10 @@ class RepoPrograms:
 
 
 def _line(setting: ProgramSetting) -> str:
-    return f"{setting.key} = {setting.value}" if setting.value is not None else setting.key
+    """"key = value" as shown, credentials in URLs hidden: a key may name a URL
+    (`credential.https://u:tok@host.helper`), a value may be one (`remote.x.proxy =
+    http://u:pw@proxy`); CLAUDE.md §3, security audit 2026-12-21."""
+    return redact(f"{setting.key} = {setting.value}" if setting.value is not None else setting.key)
 
 
 UNKNOWN = RepoPrograms(known=False)
@@ -645,7 +648,7 @@ def network_block_message(programs: RepoPrograms) -> str | None:
     keys = programs.network_blockers
     if not keys:
         return None
-    return (f"This repository's own configuration sets {', '.join(keys)} (a certificate "
+    return (f"This repository's own configuration sets {redact(', '.join(keys))} (a certificate "
             "authority or a proxy for https, a remote helper, settings gitcc does not "
             "know, or a configuration file of the work tree that a pull can change): with "
             "them, what is sent could be read on the way or go somewhere else. "
@@ -675,7 +678,7 @@ def action_block_message(programs: RepoPrograms, subcommand: str | None) -> str 
                 "configuration in a terminal (git config --list --show-scope), then try again.")
     if not programs.unknown:
         return None
-    keys = ", ".join(s.key for s in programs.unknown)
+    keys = redact(", ".join(s.key for s in programs.unknown))
     return (f"This repository's own configuration sets {keys}: settings gitcc does not know, "
             "so it cannot turn them off, and they may run programs during this action. "
             "Review them with \"Review…\" in the banner (trust them if you know where they "

@@ -42,15 +42,19 @@ def merge_args(source: str, strategy: Strategy, message_file: str | None = None)
     --ff is spelled out: merge.ff in the user's configuration must not turn the
     default into something else than the page says. --no-overwrite-ignore: git
     refuses instead of replacing an ignored file (a local .env) that the incoming
-    commits track (security review 2026-12-14, H1)."""
+    commits track (security review 2026-12-14, H1). --no-autostash: merge.autoStash
+    (harmless key, or the user's global configuration) must not move uncommitted
+    work into a stash gitcc never shows; git refuses instead (CLAUDE.md §4.2 "never
+    auto-stash"; security audit 2026-12-21, M1)."""
+    safe = ["--no-autostash", "--no-overwrite-ignore", "--end-of-options", source]
     if strategy is Strategy.FF_ONLY:
-        return ["merge", "--ff-only", "--no-overwrite-ignore", "--end-of-options", source]
+        return ["merge", "--ff-only", *safe]
     if strategy is Strategy.SQUASH:
-        return ["merge", "--squash", "--no-overwrite-ignore", "--end-of-options", source]
+        return ["merge", "--squash", *safe]
     if strategy is Strategy.FAST_FORWARD:
-        return ["merge", "--ff", "--no-edit", "--no-overwrite-ignore", "--end-of-options", source]
+        return ["merge", "--ff", "--no-edit", *safe]
     message = ["-F", message_file] if message_file is not None else []
-    return ["merge", "--no-ff", "--no-edit", *message, "--no-overwrite-ignore", "--end-of-options", source]
+    return ["merge", "--no-ff", "--no-edit", *message, *safe]
 
 
 def overwrite_refused(state: RepoState | None, source: str | None, remote_names) -> str | None:

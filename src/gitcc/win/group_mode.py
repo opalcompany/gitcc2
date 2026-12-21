@@ -31,7 +31,7 @@ class GroupModeMixin:
     """Uses: repo, runner, toast, open_repository, group_alerts, _run, _groups,
     _groups_ui, _group, _group_key, _group_token, _group_repos, _open_alone,
     _projects_shown, _project_rows_seen, _workspace_page,
-    _push_page, _branches_page, _group_push_page, _push_holder,
+    _push_page, _branches_page, _repository_page, _group_push_page, _push_holder,
     _branch_bar, _group_bar, _context_band, _strip, _repo_dot, _repo_label,
     _repo_link, _apply_saved_trust, _close_sidebar_overlay, _toast_error,
     _update_group_sync, _measure_pages."""
@@ -46,7 +46,7 @@ class GroupModeMixin:
         self._repo_dot.set_tooltip_text(f"Group: {group.name}" if group else None)
         palette_name = self._palette_name(group.color) if group else None
         # The Workspace page has no statement panel since 2026-12-15 (the band says it).
-        for page in (self._push_page, self._branches_page):
+        for page in (self._push_page, self._branches_page, self._repository_page):
             page.set_group(palette_name)
         self._group_push_page.set_group_tint(palette_name)
         self._sync_group_mode()
@@ -180,6 +180,7 @@ class GroupModeMixin:
         self._workspace_page.set_repo(facade)
         self._group_push_page.set_group(facade)
         self._branches_page.set_group_repo(facade)
+        self._repository_page.set_group_repo(facade)  # the projects in the modules' place
         self._projects_shown = None  # the pages start with every project too
         self._group_bar.set_filter_text("")
         self._push_holder.set_visible_child_name("group")
@@ -206,6 +207,7 @@ class GroupModeMixin:
             self._group = None
             self._group_push_page.set_group(None)
             self._branches_page.set_group_repo(None)
+            self._repository_page.set_group_repo(None)
             self._push_holder.set_visible_child_name("project")
             self._group_bar.set_visible(False)
             self._branch_bar.set_visible(True)
@@ -221,6 +223,7 @@ class GroupModeMixin:
         self._workspace_page.update(state)
         self._group_push_page.update()
         self._branches_page.update_group()
+        self._repository_page.update(state)  # every project's branches read again (cached)
         self._update_context_band()
         self._update_group_sync()
         rows = self.project_rows()
@@ -273,6 +276,7 @@ class GroupModeMixin:
             return
         self._workspace_page.set_projects_shown(shown)
         self._branches_page.set_projects_shown(shown)
+        self._repository_page.set_projects_shown(shown)
         self._group_push_page.set_project_filter_on(shown is not None)
 
     def _update_context_band(self) -> None:

@@ -111,12 +111,15 @@ def use_version_sentence(plan: UseVersionPlan) -> str:
 
 def parse_ls_tree_blob(data: bytes) -> str | None:
     """git ls-tree -z <ref> -- <path>: "<mode> <type> <id>\\t<path>\\0", or nothing
-    when the file is not there; the object id."""
+    when the file is not there; the object id. Only a file (blob): where the path is
+    a folder (tree) or a submodule (commit) in that commit there is no version of
+    the file, and "Use this version…" would bring back the whole folder in its place
+    (security audit 2026-12-21)."""
     record = data.split(b"\0", 1)[0]
     if b"\t" not in record:
         return None
     fields = record.split(b"\t", 1)[0].split()
-    return fields[2].decode() if len(fields) == 3 else None
+    return fields[2].decode() if len(fields) == 3 and fields[1] == b"blob" else None
 
 
 def version_words(version: FileVersion, versions: FileVersions) -> str:

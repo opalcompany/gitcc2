@@ -45,6 +45,13 @@ def fit_window(width: int, height: int, monitor: tuple[int, int] | None) -> tupl
     return max(width, MIN_WINDOW[0]), max(height, MIN_WINDOW[1])
 
 
+def half_position(size: int, lowest: int, highest: int) -> int:
+    """Where a two-panel divider starts (owner, 2026-12-19: Workspace and Push half
+    and half; the right panel was much wider): the middle of `size`, kept between
+    the positions the panels' minimum widths allow."""
+    return max(lowest, min(size // 2, highest)) if highest >= lowest else lowest
+
+
 WIDE_DIALOG = 720  # a wide confirmation (owner, 2026-12-09: Delete branch… read too little)
 DIALOG_MARGIN = 48  # room around a dialog inside its window
 

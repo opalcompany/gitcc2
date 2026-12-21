@@ -715,6 +715,16 @@ def failure_title(argv: list[str]) -> str:
     return _FAILED.get(sub, f"git {sub} failed")
 
 
+REPOSITORY_PAGES = ("workspace", "push", "branches", "repository")
+
+
+def page_after_open(current: str | None) -> str:
+    """The page shown once another repository is open (owner, 2026-12-19): the one
+    the user was on, so switching repositories from the sidebar keeps the view;
+    from Init (nothing open, or a repository just created) the Workspace."""
+    return current if current in REPOSITORY_PAGES else "workspace"
+
+
 def push_after_commit(state: RepoState | None) -> bool:
     """After a commit, go on to the Push page (owner, 2026-12-01) when nothing is in
     progress and the Push page has something to push (commits ahead, or a branch the

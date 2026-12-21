@@ -17,7 +17,7 @@ gi.require_version("Adw", "1")
 from gi.events import GLibEventLoopPolicy  # noqa: E402
 from gi.repository import Adw, Gdk, Gio, Gtk  # noqa: E402
 
-from gitcc import APP_ID, config, datadir, shortcuts  # noqa: E402
+from gitcc import APP_ID, config, datadir, shortcuts, system  # noqa: E402
 from gitcc.git.runner import GitRunner  # noqa: E402
 from gitcc.settings import Settings  # noqa: E402
 from gitcc.widgets import branch_style  # noqa: E402
@@ -37,6 +37,9 @@ class GitccApplication(Adw.Application):
                 "data folder", f"{datadir.folder()} cannot be created or written ({exc.strerror}): "
                                "settings and history are not saved. Choose another folder with "
                                "\"Data folder\" in the console bar.")]
+        if system.on_windows_drive(datadir.folder()):  # WSL (owner, 2026-12-19)
+            folder_problem.append(config.Problem("data folder",
+                                                 f"{datadir.folder()} {system.WINDOWS_DRIVE_DATA}"))
         self.settings = Settings()
         self.runner = GitRunner()
         self._window = None

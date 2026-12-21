@@ -38,17 +38,19 @@ def test_merge_args_per_strategy():
     never waits for an editor (--no-edit). --end-of-options right before the ref,
     so a ref name can never be read as an option. --no-overwrite-ignore on every
     strategy: an ignored file (a local .env) is never replaced unlisted (security
-    review 2026-12-14, H1).
+    review 2026-12-14, H1); --no-autostash on every strategy: merge.autoStash never
+    moves uncommitted work into a hidden stash (security audit 2026-12-21, M1).
     """
     assert merge_args("main", Strategy.FF_ONLY) == [
-        "merge", "--ff-only", "--no-overwrite-ignore", "--end-of-options", "main"]
+        "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "--end-of-options", "main"]
     assert merge_args("main", Strategy.MERGE_COMMIT) == [
-        "merge", "--no-ff", "--no-edit", "--no-overwrite-ignore", "--end-of-options", "main"]
+        "merge", "--no-ff", "--no-edit", "--no-autostash", "--no-overwrite-ignore", "--end-of-options", "main"]
     assert merge_args("origin/main", Strategy.SQUASH) == [
-        "merge", "--squash", "--no-overwrite-ignore", "--end-of-options", "origin/main"]
+        "merge", "--squash", "--no-autostash", "--no-overwrite-ignore", "--end-of-options", "origin/main"]
     # M33: the merge commit's message from a file (never on the command line).
     assert merge_args("main", Strategy.MERGE_COMMIT, "/tmp/m") == [
-        "merge", "--no-ff", "--no-edit", "-F", "/tmp/m", "--no-overwrite-ignore", "--end-of-options", "main"]
+        "merge", "--no-ff", "--no-edit", "-F", "/tmp/m", "--no-autostash", "--no-overwrite-ignore",
+        "--end-of-options", "main"]
     assert "-F" not in merge_args("main", Strategy.FF_ONLY, "/tmp/m")
 
 
@@ -97,7 +99,8 @@ def test_fast_forward_when_possible_is_the_default_and_simplest():
     merge commit and says that too. (The extra commit of a merge commit where a
     fast-forward would do is said by the "Merge…" window: test_merge_choice.)"""
     assert merge_args("origin/main", Strategy.FAST_FORWARD) == [
-        "merge", "--ff", "--no-edit", "--no-overwrite-ignore", "--end-of-options", "origin/main"]
+        "merge", "--ff", "--no-edit", "--no-autostash", "--no-overwrite-ignore", "--end-of-options",
+        "origin/main"]
     v = verdict(preview(fast_forward=True), Strategy.FAST_FORWARD)
     assert v.text.startswith("Fast-forward") and v.can_run and not v.risky
     v = verdict(preview(), Strategy.FAST_FORWARD)

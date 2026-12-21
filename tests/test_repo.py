@@ -286,6 +286,30 @@ def test_pull_refuses_diverged_branches(setup):
     assert git(setup.alice, "rev-parse", "origin/main") == git(setup.bob, "rev-parse", "HEAD")
 
 
+def test_pull_never_autostashes_uncommitted_work(setup):
+    """merge.autoStash (a harmless key, or the user's global configuration) must not
+    make Pull move an uncommitted edit into a stash gitcc never shows, where a
+    conflict on re-applying would leave it (CLAUDE.md §4.2 "never auto-stash";
+    security audit 2026-12-21, M1): the fast-forward is refused, the edit stays in
+    the file, no stash is made, HEAD does not move.
+    """
+    commit_file(setup.bob, "README.md", "bob\n", "Bob edits README")
+    git(setup.bob, "push", "-q", "origin", "main")
+    git(setup.alice, "config", "merge.autoStash", "true")
+    (setup.alice / "README.md").write_text("alice's unsaved work\n")
+    head_before = git(setup.alice, "rev-parse", "HEAD")
+
+    async def scenario():
+        repo = await open_repo(setup.alice)
+        with pytest.raises(GitError):
+            await repo.pull("origin", "main")
+
+    run(scenario())
+    assert git(setup.alice, "rev-parse", "HEAD") == head_before
+    assert (setup.alice / "README.md").read_text() == "alice's unsaved work\n"
+    assert git(setup.alice, "stash", "list") == ""
+
+
 def test_push_new_branch_with_upstream(setup):
     """A branch that is not on the remote yet: its outgoing commits are those not
     on any branch of the remote, and `push -u` creates the remote branch and makes
@@ -428,6 +452,31 @@ def test_merge_checks_the_branch_and_the_work_tree_again(setup):
     assert git(setup.alice, "rev-parse", "main").strip() == head
     assert git(setup.alice, "rev-parse", "other").strip() == head
     assert (setup.alice / "README.md").read_text() == "edited after the dry run\n"
+
+
+def test_merge_refuses_when_the_source_moved_since_the_window(setup):
+    """The "Merge…" window shows the commits of the source as they were at its dry
+    run; a fetch or commit in a terminal before the click would bring in commits
+    nobody saw (security audit 2026-12-21, M2). With the ids shown (`expected`) the
+    merge refuses, with nothing changed; with the same ids it runs."""
+    git(setup.alice, "switch", "-q", "-c", "topic")
+    commit_file(setup.alice, "topic.txt", "t\n", "Topic work")
+    git(setup.alice, "switch", "-q", "main")
+    head = git(setup.alice, "rev-parse", "main").strip()
+    shown = git(setup.alice, "rev-parse", "topic").strip()
+
+    async def scenario():
+        repo = await open_repo(setup.alice)
+        git(setup.alice, "switch", "-q", "topic")
+        commit_file(setup.alice, "later.txt", "l\n", "Made after the window opened")
+        git(setup.alice, "switch", "-q", "main")
+        with pytest.raises(ValueError, match="changed since the dry run"):
+            await repo.merge("topic", Strategy.FAST_FORWARD, "main", expected=(head, shown))
+        assert git(setup.alice, "rev-parse", "main").strip() == head
+        moved = git(setup.alice, "rev-parse", "topic").strip()
+        assert await repo.merge("topic", Strategy.FAST_FORWARD, "main", expected=(head, moved)) is True
+
+    run(scenario())
 
 
 def test_outgoing_to_empty_remote_and_root_commit(tmp_path):

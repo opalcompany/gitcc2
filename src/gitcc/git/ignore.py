@@ -10,8 +10,12 @@ in gitignore are escaped. Appending never rewrites or reorders existing lines.
 from __future__ import annotations
 
 import enum
+import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+
+from .models import IGNORED_GLOBAL, IGNORED_LOCAL, IGNORED_SHARED
 
 _SPECIAL = set("\\#!*?[")
 
@@ -94,7 +98,19 @@ def append_line(file: Path, line: str) -> bool:
     if encoded in data.splitlines():
         return False
     file.parent.mkdir(parents=True, exist_ok=True)
-    with file.open("ab") as fh:
+    # O_NOFOLLOW: a link put in its place after write_problem looked (a pull, a
+    # switch, another program) is refused by the system itself, not followed
+    # (security audit 2026-12-21; check-then-open race of the 2026-12-14 review).
+    # O_NONBLOCK: a pipe put there fails at once instead of hanging the window.
+    try:
+        fd = os.open(file, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o666)
+    except OSError as exc:
+        if file.is_symlink():
+            raise ValueError(f"{file.name} is a symbolic link: gitcc does not write through it") from exc
+        raise
+    with os.fdopen(fd, "ab") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise ValueError(f"{file.name} is not a file")
         if data and not data.endswith(b"\n"):
             fh.write(b"\n")
         fh.write(encoded + b"\n")
@@ -125,3 +141,27 @@ def append_everywhere(targets: dict[str, Path], line: str) -> GroupIgnore:
         except (OSError, ValueError) as exc:
             failed.append((label, getattr(exc, "strerror", None) or str(exc)))
     return GroupIgnore(tuple(written), tuple(already), tuple(failed))
+
+
+def _same(a: Path, b: Path) -> bool:
+    try:
+        return a.resolve() == b.resolve()
+    except (OSError, RuntimeError):
+        return a == b
+
+
+def ignore_scope(rule_file: Path, root: Path, exclude: Path) -> str:
+    """Where the rule that ignores a file is (owner, 2026-12-19; the Workspace's
+    exl · ign · exg boxes): the repository's `info/exclude` (this copy only), a
+    `.gitignore` of the work tree outside `.git` (everyone), else the user's global
+    excludes file (`core.excludesFile`, every repository; also when it is called
+    `.gitignore` but lives elsewhere, e.g. `~/.gitignore`). `rule_file` absolute."""
+    if _same(rule_file, exclude):
+        return IGNORED_LOCAL
+    try:
+        inside = rule_file.resolve().relative_to(root.resolve())
+    except (OSError, RuntimeError, ValueError):
+        return IGNORED_GLOBAL
+    if rule_file.name == ".gitignore" and inside.parts[:1] != (".git",):
+        return IGNORED_SHARED
+    return IGNORED_GLOBAL

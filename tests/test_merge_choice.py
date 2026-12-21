@@ -764,7 +764,8 @@ def test_group_view_and_window_use_the_same_window():
     assert 'self.emit("merge-window-requested")' in view and "Adw.SplitButton(label=\"Merge\"" not in view
     assert "GroupFacts(len(group.members), ()," in view
     chosen = method_body("_on_merge_chosen")
-    assert "self._run(lambda: self._group_merge(group, facts.source, option.strategy, message), then=after)" in chosen
+    assert ("self._run(lambda: self._group_merge(group, facts.source, option.strategy, message,\n"
+            "                                                    facts.group.ids), then=after)") in chosen
     assert "self._run(self._confirm_group_overwrite(facts.source))" in chosen
     assert "if (facts.group is not None) != (group is not None):" in chosen
     pull = method_body("_group_pull")

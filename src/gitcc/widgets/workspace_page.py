@@ -42,12 +42,14 @@ from gitcc.widgets.branch_style import panel
 from gitcc.widgets.change_tree import CheckState, TreeItem, build_tree, diff_paths, files_under
 from gitcc.widgets.change_tree_view import ChangeTreeView
 from gitcc.widgets.commit_filter import BOXES, DELETED_BOX, Filter, name_matches
+from gitcc.widgets.even_split import even_split
 from gitcc.widgets.file_panel import FilePanel
 from gitcc.widgets.file_tabs import HISTORY
 from gitcc.widgets.filter_bar import FilterBar, filter_section
 from gitcc.widgets.kind_files import KindFiles
 from gitcc.widgets.status_stack import LOADING_DELAY_MS  # a spinner only when reading takes longer (F7)
 from gitcc.widgets.type_pills import fill_type_pills, type_pills_box
+from gitcc.widgets.zoom_control import ZoomControl
 
 SUMMARY_WARNING = 72  # customary maximum length of the first line
 BOXES_HERE = (*BOXES, DELETED_BOX)  # every kind of file, Deleted earlier too (M27)
@@ -120,6 +122,7 @@ class WorkspacePage(Adw.Bin):
         ], menu_enabled=self._menu_enabled, kind_colors=True)
         for button in self._tree.expand_buttons():
             header.append(button)
+        header.append(ZoomControl(self._tree, "Changes"))  # owner, 2026-12-19
         left.append(header)
         # The Filters section spans both panels, above them (owner, 2026-12-08).
         self._filter_bar = FilterBar(Filter(), BOXES_HERE)
@@ -165,6 +168,7 @@ class WorkspacePage(Adw.Bin):
             margin_start=layout.PAGE_MARGIN, margin_end=layout.PAGE_MARGIN,
             margin_bottom=layout.INNER, vexpand=True,
         )
+        even_split(paned)  # half and half at the start (owner, 2026-12-19); 420 until then
         # No header of its own (owner, 2026-12-15): "Committing to [branch] 6 changed ·
         # 2 staged" repeated the context band's sentence; the counts are in the
         # tree's and "Will be committed"'s titles and the Filters grid, per project
@@ -261,6 +265,7 @@ class WorkspacePage(Adw.Bin):
         header.append(self._staged_title)
         for button in self._staged_tree.expand_buttons():
             header.append(button)
+        header.append(ZoomControl(self._staged_tree, "Will be committed"))
         self._staged_toggle = Gtk.ToggleButton(icon_name="go-down-symbolic", active=True, css_classes=["flat"],
                                                tooltip_text="Show or hide the list", valign=Gtk.Align.CENTER)
         self._staged_toggle.update_property([Gtk.AccessibleProperty.LABEL], ["Show or hide the list"])

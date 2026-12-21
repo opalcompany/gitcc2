@@ -223,6 +223,53 @@ def test_ignored_files_with_their_rule(setup):
     assert "ignored folder with 1 file," in folder.note
 
 
+def test_ignored_files_say_where_their_rule_is(setup):
+    """Owner, 2026-12-19: a file excluded only for oneself must not look like one
+    the whole team ignores. A rule of .git/info/exclude gives "exl", a .gitignore
+    "ign", the global excludes file (here the default ~/.config/git/ignore) "exg";
+    a file both a .gitignore and the global file match is "ign" (git names the
+    .gitignore rule: ignored for everyone). Each lands in its own box."""
+    from gitcc.widgets.commit_filter import ignored_key
+    _messy(setup.alice)
+    (setup.alice / ".git" / "info" / "exclude").write_text("mine.txt\n")
+    global_ignore = Path(os.environ["XDG_CONFIG_HOME"]) / "git" / "ignore"
+    global_ignore.parent.mkdir(parents=True, exist_ok=True)
+    global_ignore.write_text("*.swp\n*.log\n")
+    for name in ("mine.txt", "notes.swp"):
+        (setup.alice / name).write_text("x\n")
+
+    async def scenario():
+        repo = await open_repo(setup.alice)
+        return await repo.ignored_files()
+
+    by_path = {c.path: c for c in run(scenario())}
+    assert [(p, by_path[p].code) for p in ("mine.txt", "app.log", "notes.swp")] == [
+        ("mine.txt", "exl"), ("app.log", "ign"), ("notes.swp", "exg")]
+    assert by_path["notes.swp"].note.startswith(f"ignored by {global_ignore}:1")
+    assert [ignored_key(by_path[p]) for p in ("mine.txt", "app.log", "notes.swp")] == [
+        "rest-excluded_local", "rest-ignored", "rest-excluded_global"]
+
+
+def test_ignore_scope_by_rule_file(tmp_path: Path):
+    """Where a rule file is decides the box: the repository's info/exclude (also
+    through a symbolic link to it), a .gitignore anywhere in the work tree, and
+    everything else (a global file, even one named ~/.gitignore, or a file inside
+    .git) counts as the user's own, every repository."""
+    from gitcc.git.ignore import ignore_scope
+    root = tmp_path / "repo"
+    exclude = root / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True)
+    exclude.write_text("")
+    (root / "linked").symlink_to(root / ".git")
+    assert ignore_scope(exclude, root, exclude) == "local"
+    assert ignore_scope(root / "linked" / "info" / "exclude", root, exclude) == "local"
+    assert ignore_scope(root / ".gitignore", root, exclude) == "shared"
+    assert ignore_scope(root / "a" / "b" / ".gitignore", root, exclude) == "shared"
+    assert ignore_scope(tmp_path / ".gitignore", root, exclude) == "global"
+    assert ignore_scope(tmp_path / ".config" / "git" / "ignore", root, exclude) == "global"
+    assert ignore_scope(root / ".git" / ".gitignore", root, exclude) == "global"
+
+
 def test_unchanged_files_mark_what_git_does_not_look_at(setup):
     """Unchanged lists tracked files without changes, never a changed one; a file
     marked assume-unchanged (or skip-worktree) is flagged: its changes show nowhere."""
@@ -290,6 +337,8 @@ def test_row_colors_follow_the_filter_kinds():
         FileChange("g.py", "R", ".", "renamed", orig_path="x.py"): "done-renamed",
         FileChange("new.txt", "?", "?", "untracked"): "todo-untracked",
         FileChange("build/", "!", "!", "ignored"): "rest-ignored",
+        FileChange("mine.txt", "!", "!", "ignored", ignored_by="local"): "rest-excluded_local",
+        FileChange("x.swp", "!", "!", "ignored", ignored_by="global"): "rest-excluded_global",
         FileChange("util.py", ".", ".", "unchanged"): "rest-unchanged",
         FileChange("old.py", ".", ".", "removed"): "rest-removed",
         FileChange("merge.py", "U", "U", "unmerged"): "todo-conflicts",
@@ -303,23 +352,26 @@ def test_row_colors_follow_the_filter_kinds():
 def test_each_box_names_the_symbols_its_rows_end_with():
     """A box's label shows, in parentheses, the symbol its rows end with (owner,
     2026-12-08), so the two read together: every row a box shows ends with exactly
-    that symbol; unchanged rows end with "=", files deleted earlier with "×" (before:
-    nothing). The boxes come in three tiers, to work on first, and each has a
-    tooltip in plain words (the owner asked what M A D R mean)."""
+    that symbol; unchanged rows end with "nch", files deleted earlier with "der"
+    (three-letter codes since 2026-12-19). The boxes come in three tiers, to work on
+    first, and each has a tooltip in plain words (the owner asked what M A D R mean)."""
     from gitcc.widgets.commit_filter import BOXES, DELETED_BOX, Tier, color_of
     rows = [FileChange("a", ".", "M", "ordinary"), FileChange("b", ".", "D", "ordinary"),
             FileChange("c", "?", "?", "untracked"), FileChange("d", "M", ".", "ordinary"),
             FileChange("e", "A", ".", "ordinary"), FileChange("f", "D", ".", "ordinary"),
             FileChange("g", "R", ".", "renamed", orig_path="x"), FileChange("h", ".", ".", "unchanged"),
-            FileChange("i", "!", "!", "ignored"), FileChange("j", ".", ".", "removed")]
+            FileChange("i1", "!", "!", "ignored", ignored_by="local"), FileChange("i2", "!", "!", "ignored"),
+            FileChange("i3", "!", "!", "ignored", ignored_by="global"), FileChange("j", ".", ".", "removed")]
     boxes = (*BOXES, DELETED_BOX)
+    assert len(rows) == len(boxes)
     assert [color_of(c) for c in rows] == [box.key for box in boxes]
     for box, change in zip(boxes, rows):
-        assert change.letter == box.symbol, box.key
+        assert change.code == box.symbol, box.key
         assert box.text == f"{box.label} ({box.symbol})" and box.tooltip
-    assert [box.tier for box in boxes] == [Tier.TODO] * 3 + [Tier.DONE] * 4 + [Tier.REST] * 3
-    assert FileChange("k", ".", ".", "unchanged", unwatched=True).letter == "S"
-    assert "S instead of =" in boxes[7].tooltip
+    assert [box.tier for box in boxes] == [Tier.TODO] * 3 + [Tier.DONE] * 4 + [Tier.REST] * 5
+    assert [box.symbol for box in boxes[8:11]] == ["exl", "ign", "exg"]  # the owner's order
+    assert FileChange("k", ".", ".", "unchanged", unwatched=True).code == "skp"
+    assert "skp instead of nch" in boxes[7].tooltip
 
 
 def test_staged_and_not_staged_boxes():
@@ -352,6 +404,31 @@ def test_staged_and_not_staged_boxes():
     assert box_counts(files, replace(Filter(), text="a.py"), read=set())["done-modified"] == 1
 
 
+def test_ignored_boxes_split_one_kind():
+    """The three ignored boxes (exl · ign · exg, owner 2026-12-19) work like the
+    changed files' boxes: each shows only its own files, the kind is on while any is
+    ticked (one reading of the ignored files serves all three), they read back as
+    ticked, count apart, and unticking all three gives the very filter of the start
+    (no "Clear" for a view that did not change)."""
+    from gitcc.widgets.commit_filter import BOXES, box_counts, box_on, filter_of
+    local = FileChange("mine.txt", "!", "!", "ignored", ignored_by="local")
+    shared = FileChange("app.log", "!", "!", "ignored")
+    mine_everywhere = FileChange("x.swp", "!", "!", "ignored", ignored_by="global")
+    only_local = filter_of(Filter(), BOXES, {"todo-modified", "todo-deleted", "todo-untracked",
+                                             "rest-excluded_local"})
+    assert Kind.IGNORED in only_local.kinds
+    assert [only_local.shows(c) for c in (local, shared, mine_everywhere)] == [True, False, False]
+    assert {b.key for b in BOXES if box_on(only_local, b) and b.kind is Kind.IGNORED} == {"rest-excluded_local"}
+    two = filter_of(Filter(), BOXES, {"rest-ignored", "rest-excluded_global"})
+    assert [two.shows(c) for c in (local, shared, mine_everywhere)] == [False, True, True]
+    none = filter_of(only_local, BOXES, {"todo-modified", "todo-deleted", "todo-untracked"})
+    assert none == Filter() and not none.shows(local)
+    files = [local, shared, shared, mine_everywhere]
+    number = box_counts(files, Filter(), read={Kind.IGNORED})
+    assert (number["rest-excluded_local"], number["rest-ignored"], number["rest-excluded_global"]) == (1, 2, 1)
+    assert box_counts(files, Filter(), read=set())["rest-excluded_local"] is None
+
+
 def test_closed_filters_summarize_the_ticked_boxes():
     """The Filters grid starts closed (owner, 2026-12-09): its one line must still
     say what is shown, so the summary lists every ticked box with files, in the
@@ -367,8 +444,8 @@ def test_closed_filters_summarize_the_ticked_boxes():
     items = ticked_counts(BOXES, staged_too, number)
     assert [(box.key, n) for box, n in items] == [("todo-modified", 2), ("todo-untracked", 1),
                                                    ("done-modified", 1)]
-    assert ticked_words(items) == ("2 Modified (M), to work on; 1 New (?), to work on; "
-                                   "1 Modified (M), ready to commit")
+    assert ticked_words(items) == ("2 Modified (mod), to work on; 1 New (new), to work on; "
+                                   "1 Modified (mod), ready to commit")
     # The page's start: "To work on" only (owner, 2026-12-15).
     assert [(box.key, n) for box, n in ticked_counts(BOXES, Filter(), number)] == [
         ("todo-modified", 2), ("todo-untracked", 1)]

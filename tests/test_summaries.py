@@ -613,8 +613,8 @@ def test_shortcuts_are_one_list():
     pages keep the switcher's order."""
     accels = shortcuts.accelerators()
     assert accels["win.page::workspace"] == ["<Alt>1"] and accels["win.pull"] == ["<Primary><Shift>l"]
-    # Commit and Files joined as Workspace (M27): Init back on Alt+4.
-    assert accels["win.page::init"] == ["<Alt>4"]
+    # Commit and Files joined as Workspace (M27); the Repository page on Alt+4 (M35).
+    assert accels["win.page::repository"] == ["<Alt>4"] and accels["win.page::init"] == ["<Alt>5"]
     assert accels["win.shortcuts"] == ["<Primary>question"]
     every = [a for s in shortcuts.SHORTCUTS for a in s.accels]
     assert len(every) == len(set(every))

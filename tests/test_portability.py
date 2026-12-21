@@ -94,6 +94,90 @@ def test_selfcheck_run_reports_and_stops(monkeypatch, capsys):
     assert selfcheck.run(lambda: "git version 2.43.0")
 
 
+def test_wsl_is_recognized_and_windows_drives_warned():
+    """Windows users try gitcc inside WSL (owner, 2026-12-19): WSL is recognized by
+    the kernel's version string; a repository or the data folder on a Windows drive
+    (/mnt/c/…) is warned about (slow, and gitcc's private files would not stay
+    private there); outside WSL, /mnt/<letter> is just a folder (no warning)."""
+    wsl = "Linux version 5.15.153.1-microsoft-standard-WSL2 (root@1c602f52c2e4) (gcc ...)"
+    assert system.is_wsl(wsl) and system.is_wsl(wsl.replace("microsoft", "Microsoft"))
+    assert not system.is_wsl("Linux version 6.8.0-49-generic (buildd@lcy02-amd64-103) (gcc ...)")
+    assert system.on_windows_drive(Path("/mnt/c/Users/me/code/app"), wsl=True)
+    assert system.on_windows_drive(Path("/mnt/d"), wsl=True)
+    assert not system.on_windows_drive(Path("/mnt/nas/repos/app"), wsl=True)
+    assert not system.on_windows_drive(Path("/home/me/app"), wsl=True)
+    assert not system.on_windows_drive(Path("/mnt/c/Users/me/code/app"), wsl=False)
+    warning = system.network_path_warning(Path("/mnt/c/code/app.git"), system.LINUX, wsl=True)
+    assert warning == system.WINDOWS_DRIVE_REPOSITORY and "slower" in warning
+    assert system.network_path_warning(Path("/mnt/c/code/app.git"), system.LINUX, wsl=False) is None
+    assert "not private" in system.WINDOWS_DRIVE_DATA
+    assert "WSL" in system.install_hint("git", system.OTHER)
+
+
+def test_homebrew_typelibs_found_without_export():
+    """On macOS the README's manual GI_TYPELIB_PATH export is done for the user:
+    Homebrew's typelib folder (Apple silicon first, then Intel) when the variable
+    is not set; a value the user set wins; other systems are left alone. Only
+    folders are looked at (`brew` would be a program other than git, §3)."""
+    def only(*folders):
+        return lambda folder: folder in folders
+
+    arm, intel = "/opt/homebrew/lib/girepository-1.0", "/usr/local/lib/girepository-1.0"
+    assert system.homebrew_typelib_path({}, system.MACOS, only(arm, intel)) == arm
+    assert system.homebrew_typelib_path({}, system.MACOS, only(intel)) == intel
+    assert system.homebrew_typelib_path({}, system.MACOS, only()) is None
+    assert system.homebrew_typelib_path({"GI_TYPELIB_PATH": "/x"}, system.MACOS, only(arm)) is None
+    assert system.homebrew_typelib_path({}, system.LINUX, only(arm)) is None
+    # Never started: no argument list beginning with brew anywhere (the install
+    # hints' table and texts may name it).
+    started = re.compile(r"\[\s*[\"']brew[\"']\s*,")
+    assert [p.name for p in _sources() if started.search(p.read_text(encoding="utf-8"))] == []
+
+
+def test_check_command_reports_without_a_window(monkeypatch, capsys):
+    """`gitcc --check` (owner, 2026-12-19: someone trying gitcc pastes it): every
+    version with ✓ or ✗, what is missing with its fix, the verdict, exit code 1 when
+    gitcc cannot start; facts are versions and kinds of system only: no user name,
+    home folder or path in the report."""
+    import os
+    monkeypatch.setattr(selfcheck, "load_libraries", lambda: ([], True))
+    monkeypatch.setattr(selfcheck, "library_versions", lambda: [("PyGObject", "3.50.0"), ("GTK", "4.14.2")])
+    assert selfcheck.check_command(lambda: "git version 2.43.0\n") == 0
+    out = capsys.readouterr().out
+    assert "Git: 2.43.0 ✓" in out and "GTK: 4.14.2 ✓" in out and "Everything gitcc needs is there" in out
+    assert out.startswith("gitcc: ") and "\nPython: " in out and "\nSystem: " in out and "\nDisplay: " in out
+    assert os.path.expanduser("~") not in out and str(Path.cwd()) not in out
+    assert selfcheck.check_command(lambda: "git version 2.39.5 (Apple Git-154)") == 1
+    out = capsys.readouterr().out
+    assert "Git: 2.39.5 ✗" in out and "Missing or too old:" in out and "needed 2.40 or newer" in out
+    assert selfcheck.check_command(lambda: None) == 1
+    assert "Git: found not installed" in capsys.readouterr().out
+    lines = selfcheck.report_lines([("gitcc", "0.1.0")], [("GTK", "4.12.0")],
+                                   [selfcheck.Failure("GTK", "4.12.0", "4.14 or newer", "sudo apt install x")])
+    assert lines[:2] == ["gitcc: 0.1.0", "GTK: 4.12.0 ✗"] and lines[-1].startswith("• GTK: found 4.12.0")
+
+
+def test_check_is_an_option_of_the_entry_point():
+    """`--check` is read before GTK starts (Gtk.Application would refuse an option
+    it does not know); anything else still opens the window as before."""
+    source = (SRC / "__init__.py").read_text(encoding="utf-8")
+    assert 'sys.argv[1:] == ["--check"]' in source and "selfcheck.check_command()" in source
+    assert source.index("--check") < source.index("selfcheck.run()")
+
+
+def test_display_and_system_descriptions():
+    """The report says how a window would open, and says plainly when none can (an
+    ssh session, WSL without WSLg); the system's name comes from os-release, marked
+    (WSL) inside WSL."""
+    if system.platform() == system.LINUX:
+        assert system.display_description({"WAYLAND_DISPLAY": "wayland-0"}) == "Wayland"
+        assert system.display_description({"DISPLAY": ":0"}) == "X11"
+        assert system.display_description({}).startswith("none: no window can open here")
+        ubuntu = {"PRETTY_NAME": "Ubuntu 24.04.1 LTS", "ID": "ubuntu"}
+        assert system.system_description(ubuntu, wsl=True) == "Ubuntu 24.04.1 LTS (WSL)"
+        assert system.system_description(ubuntu, wsl=False) == "Ubuntu 24.04.1 LTS"
+
+
 def test_real_git_is_new_enough():
     """The git the tests (and gitcc) run is the one the self-check accepts; on a
     Mac this fails if Apple's Git comes first in PATH."""

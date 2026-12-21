@@ -87,6 +87,24 @@ def test_append_line_never_writes_through_a_symbolic_link(tmp_path):
     assert outside.read_text() == "export A=1\n"
 
 
+def test_append_line_refuses_a_link_put_there_after_the_check(tmp_path, monkeypatch):
+    """The link may appear between write_problem's look and the write (a pull, a
+    switch, another program): the file is opened without following links
+    (O_NOFOLLOW), so even then nothing is written outside the repository (security
+    audit 2026-12-21; the check-then-open race of the 2026-12-14 review)."""
+    from gitcc.git import ignore
+
+    outside = tmp_path / "bashrc"
+    outside.write_text("export A=1\n")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".gitignore").symlink_to(outside)
+    monkeypatch.setattr(ignore, "write_problem", lambda _file: None)  # the look saw a plain file
+    with pytest.raises(ValueError, match="symbolic link"):
+        append_line(repo / ".gitignore", "/build/")
+    assert outside.read_text() == "export A=1\n"
+
+
 def test_ignore_in_every_project(tmp_path):
     """Ignore… in every project of a linked group (owner, 2026-12-08): the same line
     into each project's file; a project that has it already is skipped and named;

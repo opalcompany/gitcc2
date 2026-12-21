@@ -1,0 +1,264 @@
+"""The Repository page (M35 S2, full spec §9 "Repository page", owner 2026-12-19):
+what each cell says (pure, repository_text), and how the page is wired (placed after
+Branches, read-only but Fetch, every step on the page that already does it)."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from gitcc import config
+from gitcc.git import overview
+from gitcc.git.overview import BranchRow, Distance, Overview, Tip, Where
+from gitcc.widgets import repository_text as words
+from gitcc.widgets.branch_css import branch_css
+
+DAY = overview.SECONDS_PER_DAY
+NOW = 1_800_000_000
+SRC = Path(__file__).resolve().parent.parent / "src" / "gitcc"
+MAIN = "refs/remotes/origin/main"
+
+
+def tip(ref: str, date: int = NOW, upstream: str = "") -> Tip:
+    return Tip(ref, upstream, "a" * 40, date, "Anna", f"work on {ref}")
+
+
+def local(name: str, upstream: str = "", date: int = NOW) -> Tip:
+    return tip(f"refs/heads/{name}", date, upstream)
+
+
+def remote(name: str, date: int = NOW) -> Tip:
+    return tip(f"refs/remotes/origin/{name}", date)
+
+
+DEVELOP = "refs/remotes/origin/develop"
+
+
+def test_vs_columns_say_which_way_the_commits_count():
+    """A "vs main" / "vs develop" cell (owner, 2026-12-19: one per protected branch):
+    ↑ commits not in that branch, ↓ commits it has that this one has not, the words
+    naming both sides; colored as the Delete branch… rows (orange with commits only
+    here, light blue when fully merged but behind, green when the same commit); the
+    branch itself says so (no "↑0 ↓0" that reads like a branch in step); a missing
+    count is a dash explained, never a number made up."""
+    row = BranchRow(local("feature", "refs/remotes/origin/feature"), remote("feature"),
+                    vs=(Distance(4, 7), Distance(0, 3)))
+    cell = words.measure_cell(row, 0, MAIN)
+    assert cell.text == "↑4 ↓7" and cell.tone == "distance-ahead"
+    assert "4 commits not in origin/main" in cell.tooltip and "origin/main has 7 commits" in cell.tooltip
+    merged = words.measure_cell(row, 1, DEVELOP)
+    assert merged.tone == "distance-behind" and "fully merged into origin/develop" in merged.tooltip
+    main = BranchRow(local("main", MAIN), remote("main"), vs=(None, Distance(0, 2)))
+    assert words.measure_cell(main, 0, MAIN).text == "itself"
+    assert words.measure_cell(BranchRow(local("x"), None), 0, MAIN).text == words.NONE
+    same = BranchRow(local("copy"), None, vs=(Distance(0, 0),))
+    assert words.measure_cell(same, 0, MAIN).text == "same"
+    assert words.measure_cell(same, 0, MAIN).tone == "distance-merged"
+    assert words.measure_title(MAIN) == "vs main" and words.measure_title("refs/heads/develop") == "vs develop"
+
+
+def test_measures_are_the_default_then_every_protected_branch():
+    """The columns (owner, 2026-12-19): the default branch first, then each
+    protected branch that exists, never the same branch twice."""
+    assert overview.measures(MAIN, {"main": MAIN, "develop": DEVELOP}) == (MAIN, DEVELOP)
+    assert overview.measures(None, {"develop": DEVELOP}) == (DEVELOP,)
+    assert overview.measures(None, {}) == ()
+    assert BranchRow(local("x"), None, vs=(Distance(1, 0),)).vs_default == Distance(1, 0)
+
+
+def test_upstream_cell_tells_every_case_apart():
+    """The Upstream cell never leaves a case to guess: a remote-only row, a branch
+    with no upstream, an upstream gone from the remote, in step, and ↑↓ with the
+    words to push / to pull naming the upstream (also one on another remote)."""
+    assert words.upstream_cell(BranchRow(None, remote("x"))).text == words.NONE
+    assert words.upstream_cell(BranchRow(local("spike"), None)).text == "no upstream"
+    gone = BranchRow(local("old", "refs/remotes/origin/old"), None)
+    assert words.upstream_cell(gone).text == "gone" and "origin/old" in words.upstream_cell(gone).tooltip
+    step = BranchRow(local("dev", "refs/remotes/origin/dev"), remote("dev"), vs_upstream=Distance(0, 0))
+    assert words.upstream_cell(step).text == "in step"
+    other = BranchRow(local("dev", "refs/remotes/nas/dev"), remote("dev"), vs_upstream=Distance(1, 0))
+    cell = words.upstream_cell(other)
+    assert cell.text == "↑1 ↓0" and cell.tone == "ahead"
+    assert cell.tooltip == "1 commit to push, compared with nas/dev"
+
+
+def test_distance_pills_get_the_delete_branch_colors():
+    """The "vs" cells use the Delete branch… rows' colors ([colors.distance]): the
+    CSS rules must also reach a pill, not only a row."""
+    css = branch_css(config.current(), dark=False)
+    assert all(f".gitcc-pill.gitcc-distance-{tone}" in css for tone in ("merged", "behind", "ahead"))
+
+
+def test_explore_takes_a_branch_that_can_be_compared():
+    """Explore… opens the row's branch against the current one; the current branch
+    is the other side already, so its row gives its remote side (or nothing), and
+    Delete is never offered on it nor on a remote-only row."""
+    plain = BranchRow(local("feature"), remote("feature"))
+    assert words.explore_source(plain) == "feature" and words.deletable(plain) == "feature"
+    current = BranchRow(local("develop"), remote("develop"), current=True)
+    assert words.explore_source(current) == "origin/develop" and words.deletable(current) is None
+    alone = BranchRow(local("spike"), None, current=True)
+    assert words.explore_source(alone) is None
+    only_remote = BranchRow(None, remote("release"))
+    assert words.explore_source(only_remote) == "origin/release" and words.deletable(only_remote) is None
+
+
+def test_idle_rows_say_how_long():
+    """"idle" comes with its words (days and the limit), only past
+    repositories.idle_days, measured on the newer side of the row."""
+    old = BranchRow(local("old", date=NOW - 120 * DAY), remote("old", date=NOW - 100 * DAY))
+    assert words.idle_text(old, NOW, 90) == "Idle: no commit for 100 days (more than 90)"
+    assert words.idle_text(old, NOW, 120) is None
+
+
+def test_header_and_filters_name_the_remote():
+    """The header sentence names the remote listed and every branch measured against
+    (as chips); without a remote it says so; the "where" choices name the remote."""
+    ov = Overview((), "origin", MAIN, ("main", "develop"), (MAIN, DEVELOP))
+    assert words.header(ov) == (("words", "Every branch here and on"), ("remote", "origin"),
+                                ("words", "measured against"), ("remote-branch", "origin/main"),
+                                ("remote-branch", "origin/develop"))
+    alone = Overview((), None, "refs/heads/main", ("main",), ("refs/heads/main",))
+    assert words.header(alone)[0] == ("words", "Every local branch (no remote)")
+    assert words.header(alone)[-1] == ("local-branch", "main")
+    assert dict(words.where_choices("nas"))[Where.REMOTE_ONLY] == "Only on nas"
+    assert words.showing_text(5, 14) == "Showing 5 of 14" and words.showing_text(3, 3) == ""
+
+
+def test_row_label_reads_the_whole_row():
+    """Screen readers get the row in words: name, where it is, last commit, and the
+    tooltips of the counts."""
+    row = BranchRow(local("feature", "refs/remotes/origin/feature"), remote("feature"),
+                    vs=(Distance(2, 0),), vs_upstream=Distance(0, 0))
+    label = words.row_label(row, (MAIN,), NOW, 90)
+    assert label.startswith("feature. Also on the remote as origin/feature (its upstream)")
+    assert "In step with origin/feature" in label and "2 commits not in origin/main" in label
+
+
+def test_page_is_after_branches_and_wired():
+    """Workspace · Push · Branches · Repository · Init (owner, 2026-12-19); the page
+    is hidden without a repository like the others, follows every refresh; a click
+    on a row does nothing (owner, 2026-12-19), Explore… uses the explorer of the
+    Branches page without leaving the page; the table is a Gtk.ColumnView, so the
+    titles line up with their cells (owner, 2026-12-19)."""
+    window = (SRC / "window.py").read_text(encoding="utf-8")
+    order = re.findall(r'add_titled_with_icon\(\s*self\._\w+, "(\w+)"', window)
+    assert order == ["workspace", "push", "branches", "repository", "init"]
+    assert "self._repository_page.update(state)" in window
+    lifecycle = (SRC / "win" / "lifecycle.py").read_text(encoding="utf-8")
+    assert "self._page_branches, self._page_repository" in lifecycle
+    assert lifecycle.count("self._repository_page.set_repo(") == 2
+    branches = (SRC / "win" / "branches.py").read_text(encoding="utf-8")
+    explore = branches.split("def _on_repository_explore")[1].split("\n    def ")[0]
+    assert "self._branches_page.show_merge(source)" in explore and "set_visible_child_name" not in explore
+    page = (SRC / "widgets" / "repository_page.py").read_text(encoding="utf-8")
+    assert "Gtk.ColumnView(" in page and "row-activated" not in page and "single_click_activate" not in page
+    assert "branch-requested" not in window + page
+
+
+def test_modules_scroll_sideways_alone():
+    """With many modules the names stay readable (owner, 2026-12-19: "limit the
+    scrollbar to the modules"): the modules are a second table on the same rows,
+    sharing the vertical scroll (rows level), the branches' table never scrolling
+    sideways; every cell as tall as the row so the two tables stay level."""
+    page = (SRC / "widgets" / "repository_page.py").read_text(encoding="utf-8")
+    assert "vadjustment=self._left.get_vadjustment()" in page
+    assert "hscrollbar_policy=Gtk.PolicyType.NEVER" in page
+    assert "self._modules_table.append_column(column)" in page and "self._table.insert_column(self._table" not in page
+    assert "height_request=_row_height()" in page
+    # Always shown (owner, 2026-12-19: the "Modules" box went); with few modules
+    # the columns share the width, the table reaching the page's right edge.
+    assert 'label="Modules"' not in page
+    assert "_pill(words.module_cell(item.row, m, item.found))" in page
+    assert "column = _column(name, fill, expand=True)" in page  # modules and projects alike
+
+
+def test_page_only_reads():
+    """Read-only (owner, 2026-12-19): the page calls no Repo method but the two
+    readings (branch_overview, branch_modules); its only commands are the window's
+    Fetch / Fetch all and the existing Delete branch… (with its own rules and
+    dialog)."""
+    page = (SRC / "widgets" / "repository_page.py").read_text(encoding="utf-8")
+    assert set(re.findall(r"\brepo\.(\w+)\(", page)) == {"branch_overview", "branch_modules"}
+    assert set(re.findall(r'"(win\.[\w-]+)', page)) == {"win.fetch", "win.fetch-all", "win.delete-branch",
+                                                         "win.refresh", "win.show-commit"}
+
+
+def _group() -> tuple[overview.GroupBranchRow, ...]:
+    """api: develop (local and on origin), release only on origin; web: develop
+    only on origin (newer), spike local; docs: nothing but main."""
+    api = Overview((BranchRow(local("develop", "refs/remotes/origin/develop", NOW - DAY), remote("develop", NOW - DAY)),
+                    BranchRow(None, remote("release", NOW - 200 * DAY))), "origin", None, ())
+    web = Overview((BranchRow(None, remote("develop", NOW)), BranchRow(local("spike", date=NOW - 2 * DAY), None)),
+                   "origin", None, ())
+    docs = Overview((BranchRow(local("main", date=NOW - 3 * DAY), None),), "origin", None, ())
+    return overview.group_rows([("api", api), ("web", web), ("docs", docs)], "develop")
+
+
+def test_group_rows_join_the_projects_by_branch_name():
+    """Group mode (owner, 2026-12-19: the projects in the modules' place): one row
+    per branch name; a local develop and another project's origin/develop are the
+    same branch; the newest commit of any project, with its project; the group's
+    branch marked."""
+    rows = {r.name: r for r in _group()}
+    assert set(rows) == {"develop", "release", "spike", "main"}
+    develop = rows["develop"]
+    assert [label for label, _r in develop.projects] == ["api", "web"] and develop.current
+    assert develop.newest[0] == "web" and develop.has_local and not rows["release"].has_local
+    assert rows["release"].row_of("web") is None
+
+
+def test_group_filters_and_totals():
+    """The name filter, the sort, and the sidebar's project filter (a branch none
+    of the shown projects has is left out); the totals count the branches in every
+    project and the idle ones."""
+    rows = _group()
+    assert [r.name for r in overview.group_shown_rows(rows)] == ["develop", "spike", "main", "release"]
+    assert [r.name for r in overview.group_shown_rows(rows, "DEV")] == ["develop"]
+    assert [r.name for r in overview.group_shown_rows(rows, projects={"docs"})] == ["main"]
+    by_name = overview.group_shown_rows(rows, sort=overview.Sort.NAME)
+    assert [r.name for r in by_name] == ["develop", "main", "release", "spike"]
+    assert overview.group_totals_line(rows, 3, NOW, 90) == "4 branches in 3 projects: 4 in some · 1 idle > 90 days"
+
+
+def test_group_cells_name_the_projects():
+    """"in n of m" names the missing projects; a project's cell says ✓ with where
+    the branch is in it (local and on the remote, only on the remote), – when the
+    project lacks it; Delete only for a branch local somewhere, never the group's
+    branch; the header names the group's branch as the current one."""
+    rows = {r.name: r for r in _group()}
+    labels = ("api", "web", "docs")
+    presence = words.presence_cell(rows["develop"], labels)
+    assert presence.text == "2 of 3" and presence.tooltip.endswith("not in docs")
+    assert words.presence_cell(rows["develop"], ("api", "web")).text == "all 2"
+    assert words.project_cell(rows["develop"], "api").tooltip.startswith(
+        "api: develop local and on origin/develop")
+    assert "only on origin/develop" in words.project_cell(rows["develop"], "web").tooltip
+    assert words.project_cell(rows["develop"], "docs").text == words.NONE
+    assert words.group_deletable(rows["develop"]) is None and words.group_deletable(rows["spike"]) == "spike"
+    assert words.group_deletable(rows["release"]) is None
+    assert words.group_header(3, "develop")[-1] == ("current-branch", "develop")
+
+
+def test_group_mode_is_wired():
+    """The window gives the page the group (and takes it back), its project filter
+    and its refreshes; the page reads every project, never acts on one."""
+    mode = (SRC / "win" / "group_mode.py").read_text(encoding="utf-8")
+    assert "self._repository_page.set_group_repo(facade)" in mode
+    assert "self._repository_page.set_group_repo(None)" in mode
+    assert "self._repository_page.set_projects_shown(shown)" in mode
+    page = (SRC / "widgets" / "repository_page.py").read_text(encoding="utf-8")
+    assert "await member.repo.branch_overview()" in page
+
+
+def test_switching_repository_keeps_the_page():
+    """Opening another repository from the sidebar keeps the page the user is on
+    (owner, 2026-12-19); from Init (nothing open, or one just created) the
+    Workspace."""
+    from gitcc.widgets import summaries
+    for page in ("workspace", "push", "branches", "repository"):
+        assert summaries.page_after_open(page) == page
+    assert summaries.page_after_open("init") == "workspace" and summaries.page_after_open(None) == "workspace"
+    lifecycle = (SRC / "win" / "lifecycle.py").read_text(encoding="utf-8")
+    assert 'set_visible_child_name("workspace")\n' not in lifecycle.split("async def _open_repository")[1].split(
+        "\n    async def ")[0]

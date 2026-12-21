@@ -79,7 +79,7 @@ def test_the_pages_are_wired_in_one_place():
     spread over the window's files."""
     pages = method_body("_build_pages")
     for page in ("= WorkspacePage()", "= PushPage()", "= GroupPushPage()", "= BranchesPage()",
-                 "= InitPage()"):
+                 "= RepositoryPage()", "= InitPage()"):
         assert page in pages, page
         for path in window_mixin_files():
             assert path.read_text(encoding="utf-8").count(page) == (path.name == "window.py"), (path.name, page)
