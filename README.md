@@ -75,12 +75,32 @@ keep that true:
 
 ## Install
 
-You need **Git ≥ 2.40**, **GTK ≥ 4.14**, **libadwaita ≥ 1.5**, **GtkSourceView 5**,
-and [uv](https://docs.astral.sh/uv/) (it installs Python 3.13 and the Python
-packages, pinned in `uv.lock`). gitcc checks the versions at start and says what to
-install if something is missing.
+gitcc needs **Git ≥ 2.40**, **GTK ≥ 4.14**, **libadwaita ≥ 1.5**,
+**GtkSourceView 5**, and [uv](https://docs.astral.sh/uv/), which installs Python
+3.13 and the Python packages (pinned in `uv.lock`, in a private `.venv` inside the
+gitcc folder: nothing is installed system-wide by uv). Four steps on every system:
 
-### Ubuntu 24.04 or newer
+1. install the libraries and uv (below, for your system);
+2. get gitcc and build its Python packages once:
+
+   ```sh
+   git clone <this repository> gitcc
+   cd gitcc
+   uv sync          # the first time builds PyGObject and pycairo: about a minute
+   ```
+
+3. check that everything is there, without opening a window:
+
+   ```sh
+   uv run gitcc --check
+   ```
+
+   It lists every component with ✓ or ✗ and, for what is missing, the command
+   that installs it. It shows versions and the kind of system only (no names or
+   paths), so you can paste it when asking for help.
+4. start it: `uv run gitcc`, or `uv run gitcc /path/to/a/repository`.
+
+### Ubuntu 24.04 or newer (and Debian-based systems with libadwaita ≥ 1.5)
 
 ```sh
 sudo apt install gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-gtksource-5 librsvg2-common \
@@ -88,33 +108,105 @@ sudo apt install gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-gtksource-5 librsvg2-common 
 sudo snap install astral-uv --classic
 ```
 
+Ubuntu 22.04 has libadwaita 1.1, too old: use 24.04 or newer.
+
 ### Other Linux
 
-The same libraries under your distribution's names (Fedora: `gtk4 libadwaita
-gtksourceview5 gobject-introspection-devel cairo-devel pkgconf gcc git`), with
-libadwaita ≥ 1.5 and Git ≥ 2.40.
+The same libraries under your distribution's names, with libadwaita ≥ 1.5 and
+Git ≥ 2.40. Fedora 40 or newer:
+
+```sh
+sudo dnf install gtk4 libadwaita gtksourceview5 gobject-introspection-devel \
+    cairo-devel pkgconf gcc git
+```
+
+uv: from your distribution if it packages it, else from the Snap Store
+(`sudo snap install astral-uv --classic`) where snap is available.
+
+### Windows (WSL)
+
+gitcc runs inside **WSL**, the Linux that Windows 11 includes, and its window
+appears on the Windows desktop like any other. Inside WSL it is the Ubuntu version,
+with the same protections.
+
+1. **Install WSL with Ubuntu 24.04.** In PowerShell as administrator:
+
+   ```powershell
+   wsl --install -d Ubuntu-24.04
+   ```
+
+   Restart when asked, open "Ubuntu 24.04" from the Start menu and choose a Linux
+   user name and password. Windows 11 is needed for windows of Linux programs
+   (WSLg); on an older WSL, `wsl --update` first.
+2. **Inside the Ubuntu terminal**, the Ubuntu commands above. If
+   `sudo snap install astral-uv --classic` says that snap is not running, turn on
+   systemd once and restart WSL:
+
+   ```sh
+   printf '[boot]\nsystemd=true\n' | sudo tee /etc/wsl.conf
+   ```
+
+   then, in PowerShell, `wsl --shutdown`, and open Ubuntu again.
+3. **Keep gitcc and your repositories in your Linux home folder** (`~/…`), not under
+   `/mnt/c/…`: Git is much slower on the Windows drives, and file permissions
+   there are not kept, so gitcc's private files would not stay private (gitcc
+   warns about both). Windows still reaches your Linux files in File Explorer,
+   under "Linux".
+4. **Git and SSH inside WSL are separate from Windows'**: set your identity
+   (gitcc asks for it, or `git config --global user.name …`), and create an SSH
+   key in WSL (`ssh-keygen -t ed25519`) or copy yours into `~/.ssh` there, with
+   `chmod 600` on the private key.
+5. Then the four steps above: clone in `~`, `uv sync`, `uv run gitcc --check`,
+   `uv run gitcc`.
+
+If `--check` says "Display: none", WSL cannot open windows: update WSL
+(`wsl --update` in PowerShell) on Windows 11.
 
 ### macOS
 
 Should work, but is not tested regularly: the test suite runs on Linux. Reports
-are welcome.
+are welcome (with the output of `uv run gitcc --check`).
 
-```sh
-brew install gtk4 libadwaita gtksourceview5 gobject-introspection cairo pkgconf git \
-    adwaita-icon-theme librsvg uv
-```
+1. Install [Homebrew](https://brew.sh) if you do not have it, then:
 
-Apple's Git is older than 2.40: put Homebrew's first in `PATH`. If building PyGObject
-does not find Homebrew's libraries, or the typelibs are not found at start:
+   ```sh
+   brew install gtk4 libadwaita gtksourceview5 gobject-introspection cairo pkgconf git \
+       adwaita-icon-theme librsvg uv
+   ```
 
-```sh
-export PKG_CONFIG_PATH="$(brew --prefix)/lib/pkgconfig"
-export GI_TYPELIB_PATH="$(brew --prefix)/lib/girepository-1.0"
-```
+2. **Use Homebrew's Git.** The Git shipped by Apple is older than 2.40.
+   `git --version` must say 2.40 or newer; if it does not, put Homebrew first in
+   `PATH` (Homebrew's installer prints how; usually
+   `eval "$(brew shellenv)"` in `~/.zprofile`) and open a new terminal.
+3. **Before the first `uv sync`**, so that PyGObject and pycairo find Homebrew's
+   libraries while they are built:
 
-### Windows
+   ```sh
+   export PKG_CONFIG_PATH="$(brew --prefix)/lib/pkgconfig"
+   ```
 
-Not supported.
+4. Then the four steps above. gitcc finds Homebrew's GTK type libraries by
+   itself (in `/opt/homebrew` or `/usr/local`); only if you installed Homebrew
+   elsewhere, set `GI_TYPELIB_PATH="$(brew --prefix)/lib/girepository-1.0"`.
+
+Shortcuts use ⌘ where Linux uses Ctrl. The window keeps GNOME's look.
+
+### If your system cannot run it directly
+
+A virtual machine with **Ubuntu 24.04 Desktop** runs gitcc exactly as on Linux,
+following the Ubuntu steps: on a Mac with [UTM](https://mac.getutm.app) (free) or
+Parallels, on Windows with Hyper-V or VirtualBox. Your repositories then live in the
+virtual machine, or in a folder shared with it.
+
+### When something goes wrong
+
+- `uv run gitcc --check` says what is missing and how to install it.
+- `uv sync` fails while building **pycairo** or **PyGObject**: the development
+  files are missing (`libcairo2-dev`, `libgirepository-2.0-dev`, `pkg-config`, `gcc`
+  on Ubuntu; on macOS, `PKG_CONFIG_PATH` above).
+- "Namespace Adw not available" or a libadwaita older than 1.5: the system's
+  libadwaita is missing or too old (Ubuntu 22.04: use 24.04).
+- When asking for help, paste the output of `uv run gitcc --check`.
 
 ## Run
 
