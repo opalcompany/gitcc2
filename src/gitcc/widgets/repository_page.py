@@ -1,7 +1,8 @@
 """Repository page: every branch of the open repository in one table (M35, full spec
 §9 "Repository page", approved 2026-12-19). Read-only (owner, 2026-12-19): the only
 command it starts itself is Fetch; a row's menu leads to what already exists
-(Explore…, Delete branch…, Copy name). A click on a row does nothing (owner,
+(Open last commit…: the commit window, M38; Delete branch…, Copy name), as does "Delete a branch… ▾" (the one place
+to delete a branch since 2026-12-22). A click on a row does nothing (owner,
 2026-12-19: opening Branches was not useful).
 
 Layout (top to bottom):
@@ -10,14 +11,17 @@ Layout (top to bottom):
     filters     name · where (all, only local, only on the remote, both) · Hide
                 merged · Sort; "Showing n of m"; not remembered between runs;
                 a line saying which modules were found and how
-    table       Branch · Last commit · vs <default> · vs <each protected branch> ·
-                Upstream · ⋮  (a Gtk.ColumnView: titles and cells share a column,
-                so they line up whatever the widths; owner 2026-12-19)
+    table       Branch · Last commit · vs <default> · vs <each protected branch,
+                on the remote and local> · Upstream · ⋮  (a Gtk.ColumnView: titles
+                and cells share a column, so they line up whatever the widths;
+                owner 2026-12-19); ↑↓ as pills in two colored parts (2026-12-22)
                 │ always (owner, 2026-12-19), a second table on its right, one
                 column per module (✓ / –): only it scrolls sideways, both scroll
                 up and down together, a divider between them; with few modules
                 they share the width up to the page's edge
-    freshness   "Remote branches as of the last fetch, 2 h ago" · [Fetch ▾]
+    freshness   [Delete a branch… ▾] (owner, 2026-12-22: moved here from the
+                Branches page) · "Remote branches as of the last fetch, 2 h ago" ·
+                [Fetch ▾]
 
 Read while the page is shown, again after every refresh (Repo.branch_overview,
 queries only, its distances cached by commit ids); the table is refilled only when
@@ -51,8 +55,18 @@ from gitcc.git.overview import (
 from gitcc.git.repo import Repo
 from gitcc.git.runner import GitError, explain
 from gitcc.widgets import background, layout, repository_text as words, summaries
-from gitcc.widgets.branch_css import BranchKind, author_css_class, distance_css_class, sync_css_class
+from gitcc.widgets.branch_css import (
+    SEGMENT,
+    SEGMENT_ZERO,
+    SEGMENTED,
+    BranchKind,
+    author_css_class,
+    distance_css_class,
+    segment_css_class,
+    sync_css_class,
+)
 from gitcc.widgets.branch_style import STATEMENT, BranchChip, Chip, Sentence, panel, set_group_tint
+from gitcc.widgets.delete_menu import delete_menu, delete_menu_button
 from gitcc.widgets.status_stack import StatusStack
 
 AGE_CHARS = 9
@@ -113,8 +127,9 @@ def _column(title: str, fill: Callable[[Gtk.Box, _Item], None], expand: bool = F
 class RepositoryPage(Gtk.Box):
     __gtype_name__ = "GitccRepositoryPage"
     __gsignals__ = {
-        # Explore… on a row: the explorer window with this branch as the left side.
-        "explore-requested": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+        # Open last commit… on a row (M38): (the branch, the branch to compare it
+        # with: the default one, the page's first "vs" column; "" for none).
+        "commit-requested": (GObject.SignalFlags.RUN_FIRST, None, (str, str)),
     }
 
     def __init__(self):
@@ -141,7 +156,7 @@ class RepositoryPage(Gtk.Box):
         self._projects_shown: set[str] | None = None
 
         actions = Gio.SimpleActionGroup()
-        for name, handler in (("explore", lambda name: self.emit("explore-requested", name)),
+        for name, handler in (("open-tip", lambda name: self.emit("commit-requested", name, self._compare_name())),
                               ("copy", lambda name: self.get_clipboard().set(name))):
             action = Gio.SimpleAction.new(name, GLib.VariantType.new("s"))
             action.connect("activate", lambda _a, p, h=handler: h(p.get_string()))
@@ -234,6 +249,12 @@ class RepositoryPage(Gtk.Box):
     def _build_freshness(self) -> Gtk.Widget:
         fresh = Gtk.Box(spacing=layout.INNER, margin_start=layout.PAGE_MARGIN, margin_end=layout.PAGE_MARGIN,
                         margin_top=layout.INNER, margin_bottom=layout.GAP)
+        # Deleting a branch lives here (owner, 2026-12-22; it left the Branches
+        # page): this button and each row's ⋮, both through win.delete-branch.
+        self._delete_menu = delete_menu_button("Delete one of the local branches (never the current one or a "
+                                               "protected one)")
+        self._deletable: tuple[str, ...] | None = None
+        fresh.append(self._delete_menu)
         self._fresh_icon = Gtk.Image(icon_name="dialog-warning-symbolic", css_classes=["warning"], visible=False)
         fresh.append(self._fresh_icon)
         self._fresh = Gtk.Label(xalign=1, hexpand=True, wrap=True, css_classes=["caption"])
@@ -252,6 +273,8 @@ class RepositoryPage(Gtk.Box):
         self._repo = repo
         self._state = None
         self._overview = None
+        self._deletable = None
+        self._delete_menu.set_menu_model(None)
         self._token += 1
         self._search.set_text("")
         self._where.set_selected(0)
@@ -270,6 +293,7 @@ class RepositoryPage(Gtk.Box):
         self._group_rows = None
         self._group_error = None
         self._projects_shown = None
+        self._deletable = None  # its empty words differ by mode
         self._token += 1
         self._modules_token += 1
         self._store.remove_all()
@@ -450,6 +474,8 @@ class RepositoryPage(Gtk.Box):
         idle_days = config.current()["repositories.idle_days"]
         self._totals.set_label(totals_line(totals(ov.rows, time.time(), idle_days), ov.remote, idle_days))
         self._set_measure_columns(ov.measures)
+        self._set_deletable(words.deletable_names(ov.rows, config.current()["safety.protected_branches"]),
+                            "No branch to delete (not the current or a protected one)")
         choices = words.where_choices(ov.remote)
         if choices != self._where_choices:
             selected = self._where.get_selected()
@@ -478,8 +504,18 @@ class RepositoryPage(Gtk.Box):
         line = group_totals_line(rows, len(group.labels), time.time(), idle_days)
         self._totals.set_label(f"{line}. {self._group_error}" if self._group_error else line)
         self._set_right_columns(labels, module=False)
+        self._set_deletable(words.deletable_names(rows, config.current()["safety.protected_branches"], group=True),
+                            "No branch to delete (not the group's or a protected one)")
         self._stack.show_body()
         self._render_rows()
+
+    def _set_deletable(self, names: tuple[str, ...], empty: str) -> None:
+        """"Delete a branch… ▾": rebuilt only when the names change (an open popover
+        stays). In group mode win.delete-branch acts on every project."""
+        if names == self._deletable:
+            return
+        self._deletable = names
+        self._delete_menu.set_menu_model(delete_menu(names, empty))
 
     def _set_left_columns(self, group: bool) -> None:
         """One repository: Branch · Last commit · vs … · Upstream · ⋮. Group mode:
@@ -504,6 +540,11 @@ class RepositoryPage(Gtk.Box):
                 _column("", _fill_menu)]
         for column in self._left_columns:
             self._table.append_column(column)
+
+    def _compare_name(self) -> str:
+        """What "Open last commit…" compares with first (M38): the default branch,
+        the first "vs" column ("origin/main"); "" when there is none."""
+        return short(self._measures[0]) if self._measures else ""
 
     def _set_measure_columns(self, measures: tuple[str, ...]) -> None:
         """One "vs" column per branch measured against (the default one, then each
@@ -665,14 +706,15 @@ def _fill_last(box: Gtk.Box, item: _Item) -> None:
 
 
 def _fill_menu(box: Gtk.Box, item: _Item) -> None:
-    """⋮ Explore…, Delete <branch>… (local, not the current one), Copy name."""
+    """⋮ Open last commit… (the commit window, M38), Delete <branch>… (local, not
+    the current one), Copy name."""
     row = item.row
     menu = Gio.Menu()
-    source = words.explore_source(row)
+    source = words.tip_source(row)
     if source:
-        explore = Gio.MenuItem.new("Explore…", None)
-        explore.set_action_and_target_value("repository.explore", GLib.Variant("s", source))
-        menu.append_item(explore)
+        tip = Gio.MenuItem.new("Open last commit…", None)
+        tip.set_action_and_target_value("repository.open-tip", GLib.Variant("s", source))
+        menu.append_item(tip)
     deletable = words.deletable(row)
     if deletable:
         delete = Gio.MenuItem.new(f"Delete {deletable}…", None)
@@ -687,9 +729,26 @@ def _fill_menu(box: Gtk.Box, item: _Item) -> None:
     box.append(more)
 
 
+def _segment_class(tone: str) -> str:
+    """repository_text's "distance-ahead" / "sync-behind" -> the part's CSS class."""
+    if tone.startswith(words.DISTANCE):
+        return segment_css_class("distance", tone.removeprefix(words.DISTANCE))
+    return segment_css_class("sync", tone.removeprefix(words.SYNC))
+
+
 def _pill(cell: words.Cell) -> Gtk.Widget:
     """A cell as a pill in its tone (the band's sync colors, or the Delete branch…
-    distance colors), the numbers or words always written; "–" plain."""
+    distance colors), the numbers or words always written; "–" plain. A cell with
+    parts (owner, 2026-12-22: "more expressive"): ↑ and ↓ side by side in one pill,
+    each in its own stronger color and bold when it counts, plain when zero."""
+    if cell.segments:
+        pill = Gtk.Box(css_classes=["gitcc-pill", SEGMENTED], tooltip_text=cell.tooltip, valign=Gtk.Align.CENTER)
+        for text, tone in cell.segments:
+            part = Gtk.Label(label=text, css_classes=["caption", "numeric", SEGMENT])
+            part.add_css_class(_segment_class(tone) if tone else SEGMENT_ZERO)
+            pill.append(part)
+        pill.update_property([Gtk.AccessibleProperty.LABEL], [cell.tooltip])
+        return pill
     label = Gtk.Label(label=cell.text, ellipsize=Pango.EllipsizeMode.END, max_width_chars=COUNT_CHARS,
                       css_classes=["caption", "numeric"])
     if cell.text == words.NONE:

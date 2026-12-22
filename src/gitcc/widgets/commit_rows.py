@@ -1,5 +1,6 @@
 """Commit rows shared by every commit list: the Push page (one repository and group),
-the Branches page panels, the explorer and the path history. See CLAUDE.md §4.5, §4.6.
+the Branches page panels, the commit window's "commits between" and the path history.
+See CLAUDE.md §4.5, §4.6.
 
 One row: [check] [mark] [project] short id | summary / meta line [›]. Callers choose
 the parts; the row keeps `oid`, `commit` and `project` for their handlers.
@@ -33,7 +34,7 @@ class CommitRow(Gtk.ListBoxRow):
         in front of it in the author's own color (the default meta has it; owner,
         2026-12-08: the same color for the same author). `mark`: "●", "=",
         "○" in front. `project`: group mode, the project the commit belongs to.
-        `chevron`: a "›" saying a click opens the commit (explorer). `check`: a
+        `chevron`: a "›" saying a click opens the commit (the commit window). `check`: a
         checkbox (or a placeholder of the same width) in front. `tooltip`: default
         the full id and the summary. `tab`: the colored tab linking the commit across
         two lists (M25), the row's full height, at its right end (`tab_start`: at its

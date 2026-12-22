@@ -1,6 +1,6 @@
 """Branch rules for the Branches page: creating and deleting local branches (revised
-page, M18); which commits can be cherry-picked, in which order, when it is allowed,
-what the dry run means. See CLAUDE.md §4.6.
+page, M18); when a cherry-pick may start, and what a copied commit keeps (the commit
+window's Copy onto…, M38). See CLAUDE.md §4.6.
 
 Pure logic (no I/O, no GTK), so it is unit-tested; Repo runs the commands and the
 Branches page shows the results. The merge rules are in merge.py.
@@ -13,22 +13,11 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
 
-from .merge import Badge, Verdict, merge_blocked
-from .models import CherryPickPreview, CompareCommit, Operation, RepoState
+from .merge import merge_blocked
+from .models import Operation, RepoState
 
 # Commit ids passed to cherry-pick must be full object names (SHA-1 or SHA-256).
 FULL_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-
-
-def not_pickable(commit: CompareCommit) -> str | None:
-    """Why `commit` cannot be ticked, or None."""
-    if commit.equivalent:
-        return "Already in the current branch (same change, different commit)"
-    if commit.is_merge:
-        return "Merge commit: cherry-picking it is not supported here"
-    if not commit.parents:
-        return "First commit of its history: cherry-picking it is not supported here"
-    return None
 
 
 def patch_key(patch: str) -> str:
@@ -56,13 +45,6 @@ def pair_equivalents(left: Mapping[str, str], right: Mapping[str, str]) -> tuple
                  if left_count[key] == 1 and right_count.get(key) == 1)
 
 
-def pick_order(source_commits: Iterable[CompareCommit], ticked: set[str]) -> list[str]:
-    """The ticked commits oldest first, in the order of the source branch history,
-    whatever the order in which they were ticked. `source_commits` is newest
-    first (git log --topo-order), so reversing it puts parents before children."""
-    return [c.oid for c in reversed(list(source_commits)) if c.oid in ticked]
-
-
 def cherry_pick_args(oids: list[str], record_origin: bool) -> list[str]:
     """Arguments of `git cherry-pick`; `oids` oldest first, full ids only (so they can
     never look like options; --end-of-options keeps that true by construction)."""
@@ -70,6 +52,36 @@ def cherry_pick_args(oids: list[str], record_origin: bool) -> list[str]:
         if not FULL_ID.fullmatch(oid):
             raise ValueError(f"Not a full commit id: {oid}")
     return ["cherry-pick", *(["-x"] if record_origin else []), "--end-of-options", *oids]
+
+
+COPY_FORMAT = "%an%x00%ae%x00%ad%x00%B"  # with --date=raw: what a copy keeps of the commit
+
+
+def parse_copy_source(raw: bytes) -> tuple[str, str, str, str]:
+    """`git log -1 -z --date=raw --format=COPY_FORMAT`: (author name, email, raw
+    date "1700000000 +0100", whole message)."""
+    fields = raw.decode("utf-8", "replace").rstrip("\0").split("\0", 3)
+    if len(fields) != 4:
+        raise ValueError("Could not read the commit to copy.")
+    return fields[0], fields[1], fields[2], fields[3]
+
+
+def author_env(name: str, email: str, raw_date: str) -> dict[str, str]:
+    """The copied commit keeps its author and date, as `git cherry-pick` does (M38:
+    a copy onto a branch you are not on is made with commit-tree). "@" makes git
+    read the raw date as seconds since 1970, whatever their number."""
+    if not re.fullmatch(r"\d+ [+-]\d{4}", raw_date):
+        raise ValueError(f"Not a raw date: {raw_date!r}")
+    return {"GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email, "GIT_AUTHOR_DATE": f"@{raw_date}"}
+
+
+def copy_message(message: str, oid: str) -> str:
+    """The copy's message: the commit's own, then "(cherry picked from commit <id>)"
+    as `git cherry-pick -x` writes it (gitcc always records where a copy came from,
+    CLAUDE.md §4.6)."""
+    if not FULL_ID.fullmatch(oid):
+        raise ValueError(f"Not a full commit id: {oid}")
+    return f"{message.rstrip()}\n\n(cherry picked from commit {oid})\n"
 
 
 def cherry_pick_blocked(state: RepoState | None) -> str | None:
@@ -82,21 +94,6 @@ def cherry_pick_blocked(state: RepoState | None) -> str | None:
         return ("Your name and email are not set, so Git cannot record who made the "
                 "copied commits. Set them with git config user.name / user.email.")
     return reason
-
-
-def cherry_verdict(preview: CherryPickPreview, shorts: Mapping[str, str]) -> Verdict:
-    """The result badge. `shorts`: full id -> short id, for the text."""
-    def short(oid: str) -> str:
-        return shorts.get(oid, oid[:7])
-
-    if preview.conflict_commit is not None:
-        n = len(preview.conflicts)
-        return Verdict(f"Conflict in commit {short(preview.conflict_commit)} "
-                       f"({n} file{'s' if n != 1 else ''})", Badge.WARNING, True, True)
-    if preview.empty_commit is not None:
-        return Verdict(f"Commit {short(preview.empty_commit)} would change nothing: "
-                       "its changes are already here. Untick it.", Badge.ERROR, False, False)
-    return Verdict("No conflicts expected", Badge.OK, True, False)
 
 
 # -- new and delete branch (revised Branches page, M18; milestone 20.1) ----------------

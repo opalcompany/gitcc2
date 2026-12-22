@@ -61,12 +61,12 @@ def test_band_has_no_pills_and_the_rows_are_the_filter():
 def test_the_filter_still_never_reaches_the_push_page():
     """Moving the filter to the sidebar keeps it a view only (owner's choice): it
     goes to the pages through the one method that tells the group Push page only
-    that a filter is on (the commits shown are the commits sent, CLAUDE.md §3), and
-    the explorer starts from the same filter."""
+    that a filter is on (the commits shown are the commits sent, CLAUDE.md §3). The
+    commit window (M38) opens in one project, the commit's: no filter of its own."""
     body = method_body("_set_projects_shown")
     assert "self._on_projects_shown(shown)" in body and "_group_push_page" not in body
     assert "self._groups_ui.reload()" in body
-    assert "shown=self._projects_shown" in method_body("_on_group_explore_requested")
+    assert "self._group.member(project)" in method_body("_on_commit_requested")
 
 
 def test_the_rows_follow_every_refresh():

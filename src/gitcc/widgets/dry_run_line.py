@@ -1,5 +1,5 @@
-"""The dry-run line of every merge and cherry-pick (Branches page, group Branches
-view, the explorer's Pick commits, the group cherry-pick): a spinner while it runs,
+"""The dry-run line of every merge and copy (Branches page, group Branches view,
+the commit window's Copy onto…, M38): a spinner while it runs,
 then an icon and neutral text. Only the icon carries a color (warning, error), never
 the success green, which could be confused with a branch color (CLAUDE.md §4.6,
 §4.11)."""

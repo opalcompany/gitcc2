@@ -1,7 +1,8 @@
-"""The Branches page's "Delete a branch…" button, one repository and group mode
-(owner, 2026-12-09): a button of its own under the panels, not a ⋮ in the current
-branch's header, where it read as deleting the current branch. It lists the local
-branches that can go; the window confirms (win.delete-branch).
+"""The "Delete a branch…" button, one repository and group mode: on the Repository
+page since 2026-12-22 (owner: deleting moved there from the Branches page, where it
+sat under the panels; owner 2026-12-09: never a ⋮ in the current branch's header,
+where it read as deleting the current branch). It lists the local branches that
+can go; the window confirms (win.delete-branch).
 """
 
 from __future__ import annotations

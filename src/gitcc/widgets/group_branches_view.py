@@ -9,14 +9,15 @@ sub-steps", approved 2026-12-04): the group behaves like one repository.
                       switches, only the band does)
                       each lists the commits of every project, newest first, with
                       the project's label; then the common history, dimmed
-    options           "Only differences", Explore…, Delete a branch… ▾
+    options           "Only differences" (a click on a commit opens the commit
+                      window in its project, M38)
     action bar        "Merge [source] → into [branch] in 3 projects", the dry run of
                       every project (step 3b), [Merge…]: the one "Merge…" window
                       (M31, group mode 2026-12-16), as for one repository; all or
                       nothing: conflicts expected anywhere keep its merges off (merge
-                      that project alone first). Delete a branch… (step 3c) acts on
-                      every project, through the window's win.* actions; New branch…
-                      is the band's only (M32).
+                      that project alone first). Deleting a branch (in every
+                      project) is the Repository page's since 2026-12-22; New
+                      branch… is the band's only (M32).
 
 The view only reports requests; the window confirms and runs.
 """
@@ -26,13 +27,12 @@ from __future__ import annotations
 import time
 from dataclasses import replace
 
-from gi.repository import Adw, Gio, GLib, GObject, Gtk
+from gi.repository import Adw, Gio, GObject, Gtk
 
 from gitcc import config
 from gitcc.git.group_branches import (
     GroupComparison,
     GroupMergePreview,
-    deletable_names,
     group_locals,
     group_merge_verdict,
     group_sources,
@@ -48,7 +48,6 @@ from gitcc.widgets.branch_style import branch_dropdown
 from gitcc.widgets.branch_css import BranchKind
 from gitcc.widgets.branch_panels import CommitPanel, align_lists, fill_sides
 from gitcc.widgets.branch_style import STATEMENT, Chip, Sentence, set_group_tint
-from gitcc.widgets.delete_menu import delete_menu, delete_menu_button
 from gitcc.widgets.dry_run_line import DryRunLine
 from gitcc.widgets.merge_choice import GroupFacts, MergeInput, group_facts, group_preview, group_view
 from gitcc.widgets.merge_choice import options as merge_options
@@ -63,8 +62,8 @@ class GroupBranchesView(Gtk.Box):
         "merge-window-requested": (GObject.SignalFlags.RUN_FIRST, None, ()),
         # The comparison, the dry run or a project's state changed (an open window reads again).
         "merge-facts-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
-        # The explorer in group mode (step B): ("left" / "right" / "", project, full id), "" for none.
-        "explore-requested": (GObject.SignalFlags.RUN_FIRST, None, (str, str, str)),
+        # The commit window (M38): (the commit, the other panel's branch, its project).
+        "commit-requested": (GObject.SignalFlags.RUN_FIRST, None, (object, str, str)),
     }
 
     def __init__(self):
@@ -112,21 +111,14 @@ class GroupBranchesView(Gtk.Box):
         self._right = CommitPanel(self._current, BranchKind.CURRENT, "")
         self._right.set_kind(BranchKind.CURRENT, "group branch")
         align_lists(self._left, self._right)
-        # Explorer step B: a commit opens in the explorer, in its project, on its side.
-        self._left.set_on_activate(lambda commit, project: self.emit("explore-requested", "left", project or "",
-                                                                     commit.oid))
-        self._right.set_on_activate(lambda commit, project: self.emit("explore-requested", "right", project or "",
-                                                                      commit.oid))
-        # Step 3c: Delete a branch… under the panels (owner, 2026-12-09: not in the
-        # group branch's header), in every project (win.* actions, which act on the
-        # group in group mode). New branch… is the band's only (M32).
-        self._delete_menu = delete_menu_button("Delete one of the other local branches in every project that "
-                                               "has it (never the group's branch)")
-        self._source_menu = Gtk.MenuButton(icon_name="view-more-symbolic", css_classes=["flat"], visible=False,
-                                           tooltip_text="Actions on this local branch, in every project")
-        self._source_menu.update_property([Gtk.AccessibleProperty.LABEL], ["Actions on this local branch"])
-        self._left.add_header_widget(self._source_menu)
-        self._menu_key: tuple | None = None
+        # M38: a commit opens in the commit window, in its project only (owner,
+        # 2026-12-22), compared with the other panel's branch there.
+        self._left.set_on_activate(lambda commit, project: self.emit("commit-requested", commit,
+                                                                     self.destination or "", project or ""))
+        self._right.set_on_activate(lambda commit, project: self.emit("commit-requested", commit,
+                                                                      self.source or "", project or ""))
+        # Deleting a branch is the Repository page's (owner, 2026-12-22); New
+        # branch… is the band's only (M32).
         panels = Gtk.Box(spacing=layout.GAP, margin_start=layout.PAGE_MARGIN, margin_end=layout.PAGE_MARGIN,
                          margin_top=layout.GAP, vexpand=True)
         panels.append(self._left)
@@ -149,11 +141,7 @@ class GroupBranchesView(Gtk.Box):
         self._only = Gtk.CheckButton(label="Only differences", tooltip_text="Hide the history both branches share")
         self._only.connect("toggled", lambda *_: self._fill_panels())
         options.append(self._only)
-        explore = Gtk.Button(label="Explore…", tooltip_text="Browse and compare the two branches, project by "
-                                                             "project, in a window of their own")
-        explore.connect("clicked", lambda *_: self.emit("explore-requested", "", "", ""))
-        options.append(explore)
-        options.append(self._delete_menu)
+        # No Explore… (M38): a click on a commit opens the commit window.
         self._status = Gtk.Label(xalign=0, hexpand=True, wrap=True, css_classes=["caption", "dim-label"])
         options.append(self._status)
         self.append(options)
@@ -209,10 +197,6 @@ class GroupBranchesView(Gtk.Box):
         lists; switch, merge and the rest still act on every project."""
         self._shown_projects = shown
         self._fill_panels()
-
-    @property
-    def projects_shown(self) -> set[str] | None:
-        return self._shown_projects
 
     def set_group_color(self, group_color: str | None) -> None:
         set_group_tint(self._bar, group_color)
@@ -323,14 +307,6 @@ class GroupBranchesView(Gtk.Box):
         self._fill_panels()
         self._render()
         self._load()
-
-    def explore_source(self) -> tuple[str, BranchKind] | None:
-        """The left branch and its kind, for the explorer in group mode (step B)."""
-        source = self.source
-        if not source:
-            return None
-        local_names = {b.name for _label, s in self._members() for b in s.local_branches}
-        return source, BranchKind.LOCAL if source in local_names else BranchKind.REMOTE
 
     def _load(self) -> None:
         self._token += 1
@@ -555,29 +531,7 @@ class GroupBranchesView(Gtk.Box):
         self._missing.set_label("\n".join(lines))
         self._missing.set_visible(bool(lines))
         self._status.set_label(self._error or "")
-        self._render_menus(members, kind is BranchKind.LOCAL and source)
         self._render_action()
-
-    def _render_menus(self, members, local_source) -> None:
-        """⋮ menus, rebuilt only when the branches change (an open popover stays)."""
-        protected = config.current()["safety.protected_branches"]
-        group = self._group
-        deletable = deletable_names(members, group.branch, protected)
-        key = (tuple(deletable), local_source or None)
-        if key == self._menu_key:
-            return
-        self._menu_key = key
-        self._delete_menu.set_menu_model(
-            delete_menu(deletable, "No branch to delete (not the group's or a protected one)"))
-        # Only Delete is left (M32: New branch… is the band's).
-        deletable_source = bool(local_source) and local_source in deletable
-        self._source_menu.set_visible(deletable_source)
-        if deletable_source:
-            source_menu = Gio.Menu()
-            item = Gio.MenuItem.new(f"Delete {local_source}…", None)
-            item.set_action_and_target_value("win.delete-branch", GLib.Variant("s", local_source))
-            source_menu.append_item(item)
-            self._source_menu.set_menu_model(source_menu)
 
     # -- input ------------------------------------------------------------------------
 

@@ -142,17 +142,6 @@ def test_tab_words_name_the_other_branch():
     assert right_tabs[(None, "f" * 40)].index == left_tabs[(None, "e" * 40)].index
 
 
-def test_counterpart_in_the_other_list():
-    """The explorer marks, in the other half's list, the same commit as the one
-    opened (M25): a shared commit is itself there, an "=" commit is its partner in
-    either direction, a commit only on one side has none."""
-    s, e, f, a = ((None, x * 40) for x in "sefa")
-    assert timeline.counterpart(s, [s], [(e, f)]) == s
-    assert timeline.counterpart(e, [s], [(e, f)]) == f
-    assert timeline.counterpart(f, [s], [(e, f)]) == e
-    assert timeline.counterpart(a, [s], [(e, f)]) is None
-
-
 def test_commit_mark_colors_are_readable():
     """The tabs ([colors.commit_marks]) keep at least 3:1 (WCAG, non-text) on every
     panel background of their mode, tint included; a list of another length is

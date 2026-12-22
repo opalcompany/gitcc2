@@ -22,6 +22,7 @@ from gitcc.git.group_repo import without_trailer
 from gitcc.git.merge import Strategy, default_merge_message, merge_args
 from gitcc.git.models import BranchComparison, CompareCommit, LogEntry, MergePreview
 from gitcc.git.repo import MAX_OUTGOING, remote_ref
+from gitcc.git.sync import fetch_args
 from gitcc.widgets.branch_css import BranchKind
 from gitcc.widgets.summaries import plural, reflog_note
 
@@ -33,6 +34,7 @@ PACK_KEY = "new:squash-commit"
 
 class Choice(enum.Enum):
     FORWARD = "forward"  # fast-forward
+    PULL = "pull"  # fetch the remote branch's remote, then fast-forward (owner, 2026-12-22)
     TIE = "tie"  # merge commit
     PACK = "pack"  # squash
     OVERWRITE = "overwrite"  # reset --hard to the remote branch
@@ -66,13 +68,16 @@ class MergeInput:
     blocked: str | None = None  # merge.merge_blocked: no merge can start now
     overwrite_refused: str | None = None  # merge.overwrite_refused (a local source: its reason)
     dirty: int = 0  # tracked files with uncommitted changes
-    compare_ref: str | None = None  # the selected remote branch (band): "push to share"
+    compare_ref: str | None = None  # the selected remote branch (band)
     protected: bool = False  # current is in safety.protected_branches
     group: GroupFacts | None = None  # group mode; None for one repository
     # M32: `current` is the destination; `on` is the branch you are on when that is
     # another one (nothing is switched: merge_into), None when they are the same.
     on: str | None = None
     target_oid: str | None = None  # the destination's commit the dry run saw (M32)
+    # A remote source as (remote, branch): what Pull fetches and moves to; None for
+    # a local source (nothing to fetch).
+    pull_from: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -121,7 +126,7 @@ def packed(c: BranchComparison) -> tuple[CompareCommit, ...]:
 
 
 def options(m: MergeInput) -> tuple[Option, ...]:
-    """The four choices, always in this order, possible or not."""
+    """The five choices, always in this order (Choice's), possible or not."""
     comparison, preview = m.comparison, m.preview
     theirs = len(comparison.source_commits) if comparison else 0
     yours = len(comparison.current_commits) if comparison else 0
@@ -167,6 +172,7 @@ def options(m: MergeInput) -> tuple[Option, ...]:
         f"{cur} simply moves up to {src}: no new commit, nothing to combine.",
         f"Your history: {cur} gets the {n_theirs} of {src}, exactly as they are.",
         forward_no is None, forward_no, "Move forward", command(Strategy.FF_ONLY), Strategy.FF_ONLY)
+    pull = _pull_option(m, n_theirs, n_yours)
 
     tie = Option(
         Choice.TIE, "Keep both histories, tie them together", "merge commit",
@@ -209,7 +215,45 @@ def options(m: MergeInput) -> tuple[Option, ...]:
         merging, having = plural(len(g.merging), "project"), plural(len(g.having), "project")
         forward, tie, pack = (replace(o, button=f"{o.button} in {merging}") for o in (forward, tie, pack))
         overwrite = replace(overwrite, button=f"Overwrite in {having}…")
-    return forward, tie, pack, overwrite
+    return forward, pull, tie, pack, overwrite
+
+
+def _pull_option(m: MergeInput, n_theirs: str, n_yours: str) -> Option:
+    """Pull (owner, 2026-12-22): fetch the remote branch's remote first, then move
+    forward only, as the header's Pull does (Repo.pull: never a merge, never
+    forced). Only a remote branch, only into the branch you are on, one repository
+    (a group pulls with the header's Pull, all or nothing). The fetch may bring
+    commits newer than those drawn: said in its words. No "anyway": if the branch
+    you are on has its own commits, a pull cannot move it."""
+    cur, src, preview = m.current, m.source, m.preview
+    why: str | None = m.blocked
+    if why is None and (m.source_kind is not BranchKind.REMOTE or m.pull_from is None):
+        why = f"{src} is a local branch: there is nothing to fetch. Pull brings a remote branch."
+    if why is None and m.group is not None:
+        why = "In a group, Pull is the button at the top: it pulls every project, all or nothing."
+    if why is None and m.on is not None:
+        why = f"Only the branch you are on can pull: switch to {cur} from the bar at the top first."
+    if why is None and preview is None:
+        why = f"The dry run did not finish: {m.preview_error}" if m.preview_error else "Dry run running…"
+    if why is None and not (preview.fast_forward or preview.up_to_date):
+        why = (f"{cur} has {n_yours} of its own: a pull only moves forward. "
+               "Tie the two histories together, or pack the work into one commit.")
+    remote, branch = m.pull_from or ("REMOTE", "BRANCH")
+    # The commands only where a pull can be about the branch you are on: never a
+    # `git merge` shown for a destination you are not on (M32), a group or a local
+    # source.
+    commands = () if m.on is not None or m.group is not None or m.pull_from is None else (
+        ("git", *fetch_args(remote, prune=False)),
+        ("git", *merge_args(remote_ref(f"{remote}/{branch}"), Strategy.FF_ONLY)))
+    gets = (f"{cur} gets the {n_theirs} of {src}, and whatever the fetch brings."
+            if preview is None or not preview.up_to_date else
+            f"{cur} has every commit of {src} shown here: it gets only what the fetch brings, if anything.")
+    return Option(
+        Choice.PULL, f"Pull {src}: fetch {remote} first, then move {cur} forward", "pull, fast-forward only",
+        f"Asks {remote} for its newest {branch} first, then {cur} moves up to it: no new commit. "
+        "The fetch may bring commits not drawn here.",
+        f"Your history: {gets}",
+        why is None, why, "Pull", commands[0] if commands else (), Strategy.FF_ONLY, commands=commands)
 
 
 def _short(oid: str | None, placeholder: str) -> str:
@@ -412,8 +456,11 @@ def after_picture(m: MergeInput, choice: Choice) -> Picture | None:
         here = TO if m.on is None else (FROM if m.on == src else None)
         return Picture(title, (src, cur), tuple(beads), note, here)
 
-    if choice is Choice.FORWARD:
+    if choice in (Choice.FORWARD, Choice.PULL):
         theirs = _side(c, True, (Mark.HAS, Mark.HAS))
+        if choice is Choice.PULL:  # what the fetch brings is not known yet: said, never drawn
+            return picture(f"After: {cur} moved forward", _order(theirs) + shared,
+                           f"Plus any newer commit of {src} the fetch brings.")
         return picture(f"After: {cur} moved forward", _order(theirs) + shared)
     if choice is Choice.TIE:
         theirs = _side(c, True, (Mark.HAS, Mark.HAS))
@@ -503,7 +550,7 @@ class Practice:
 def practice(m: MergeInput, option: Option) -> Practice:
     """Under the table: what conflicts mean here (and every file), why a protected
     branch matters, how lost commits can still be found, that the group is all or
-    nothing (and each project's line). Counts, pushes and messages are the
+    nothing (and each project's line). Counts and messages are the
     table's; conflicts, protection and losses are also its summary pills."""
     lines: list[str] = []
     lists: list[tuple[str, tuple[str, ...]]] = []
@@ -513,6 +560,11 @@ def practice(m: MergeInput, option: Option) -> Practice:
         if c is not None and c.current_commits:
             lines.append(reflog_note())
         lines.append("Every file that is lost or replaced is listed before anything happens.")
+    elif choice is Choice.PULL:
+        remote = m.pull_from[0] if m.pull_from else "the remote"
+        lines.append(f"The fetch asks {remote} for its branches first (only commit ids are sent to it). If "
+                     f"{m.source} got commits meanwhile, they come too; if it can then no longer move "
+                     f"forward, nothing is merged and this window opens again.")
     elif choice is not Choice.FORWARD and p is not None and p.conflicts:
         lines.append(f"They cannot be resolved without switching: switch to {cur} from the bar at the top, then "
                      "merge there." if m.on is not None else
@@ -556,31 +608,19 @@ class Fact:
 
 @dataclass(frozen=True)
 class BranchRow:
-    """One branch in the table: what its commits become, what is pushed.
+    """One branch in the table: what its commits become.
     `message`: the prefill of an editable message (None: no field); `note`: a
     short remark under the commits (where the message is written). What follows
     a merge (switch, commit, push, delete, merge back) is a pipeline's step (M37
-    S6, owner 2026-12-22: the "Then…" ticks went)."""
+    S6, owner 2026-12-22: the "Then…" ticks went; the Push column too, its room
+    went to the drawing)."""
     branch: str
     kind: BranchKind
     role: str  # "from" / "to"
     commits: str
-    push: str = "—"
     lost: bool = False  # commits leave this branch (overwrite): struck, error color
     message: str | None = None
     note: str | None = None
-
-
-def _ahead_after(m: MergeInput, choice: Choice) -> int | None:
-    """How far ahead of the selected remote branch the destination is afterwards,
-    when it can be counted exactly (the source is that remote branch); else None."""
-    c = m.comparison
-    if m.compare_ref is None or m.source != m.compare_ref or c is None or m.on is not None or m.group is not None:
-        return None
-    if _capped(c.current_commits, c) or _capped(c.source_commits, c):
-        return None
-    yours = len(c.current_commits)
-    return {Choice.FORWARD: 0, Choice.OVERWRITE: 0, Choice.TIE: yours + 1, Choice.PACK: yours + 1}[choice]
 
 
 def summary_facts(m: MergeInput, option: Option) -> tuple[Fact, ...]:
@@ -590,8 +630,10 @@ def summary_facts(m: MergeInput, option: Option) -> tuple[Fact, ...]:
     c, p = m.comparison, m.preview
     cur, choice = m.current, option.choice
     facts: list[Fact] = []
-    if choice in (Choice.FORWARD, Choice.OVERWRITE):
+    if choice in (Choice.FORWARD, Choice.PULL, Choice.OVERWRITE):
         facts.append(Fact("Nothing is combined: no conflicts", Tone.OK))
+    if choice is Choice.PULL and m.pull_from is not None:
+        facts.append(Fact(f"Fetches {m.pull_from[0]} first", Tone.INFO))
     elif p is not None and p.conflicts:
         facts.append(Fact(f"Conflicts expected in {plural(len(p.conflicts), 'file')}", Tone.WARNING))
     elif p is not None:
@@ -684,11 +726,13 @@ def table_rows(m: MergeInput, option: Option) -> tuple[BranchRow, BranchRow]:
     # -- the source: never changed by the merge
     source = BranchRow(src, m.source_kind, "from", "unchanged")
 
-    # -- the destination: what it gets, its message, what is pushed
+    # -- the destination: what it gets, its message
     message, note = None, None
     lost = False
     if choice is Choice.FORWARD:
         commits = f"+{n_theirs}, moves forward"
+    elif choice is Choice.PULL:
+        commits = f"+{n_theirs} and any newer ones the fetch brings, moves forward"
     elif choice is Choice.TIE:
         commits = f"+{n_theirs}, +1 merge commit"
         message = default_merge_message(src, cur, m.source_kind is BranchKind.REMOTE)
@@ -704,17 +748,7 @@ def table_rows(m: MergeInput, option: Option) -> tuple[BranchRow, BranchRow]:
         commits = f"becomes {src}" + (f"; −{_count(yours, c)} of its own" if yours else "")
         lost = bool(yours)
 
-    ahead = _ahead_after(m, choice)
-    if m.on is not None:
-        push = f"Only the branch you are on is pushed: switch to {cur} first"
-    elif ahead == 0:
-        push = f"In step with {src}: nothing to push"
-    elif ahead is not None:
-        push = (f"↑ {ahead} to {src}, once committed" if choice is Choice.PACK else f"↑ {ahead} to {src}")
-    else:
-        push = "Counted on the Push page"
-
-    target = BranchRow(cur, target_kind, "to", commits, push, lost, message, note)
+    target = BranchRow(cur, target_kind, "to", commits, lost, message, note)
     return source, target
 
 

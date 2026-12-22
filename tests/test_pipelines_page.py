@@ -177,6 +177,30 @@ def test_a_refresh_that_changes_nothing_keeps_the_blocks():
     assert "self._blocked()" in render and "words.blocked(" in page.split("def _blocked")[1].split("\n    def ")[0]
 
 
+def test_no_dry_run_is_read_while_the_page_is_hidden():
+    """L1 (review 2026-12-22): the page read dry runs (merge-tree, an overwrite's
+    plan) after every refresh that changed the branches, also while nobody saw it.
+    A hidden page asks none and notes it; shown again, it asks them once."""
+    page = (SRC / "widgets" / "pipelines_page.py").read_text(encoding="utf-8")
+    blocks = page.split("def _fill_blocks")[1].split("\n    def ")[0]
+    hidden = blocks.index("and not self.get_mapped():")
+    assert hidden < blocks.index('self.emit("dry-run-requested", *k)')
+    assert "self._dry_skipped = True" in blocks[hidden:blocks.index('self.emit("dry-run-requested", *k)')]
+    assert 'self.connect("map", lambda *_: self._on_map())' in page
+    on_map = page.split("def _on_map")[1].split("\n    def ")[0]
+    assert "if self._dry_skipped:" in on_map and "self._last_key = None" in on_map and "self._render()" in on_map
+
+
+def test_the_strip_of_a_run_starts_where_the_run_started():
+    """L4 (review 2026-12-22): a run's comic strip and its steps count the branch
+    you are on from where the run started (pipelines.started_on / branch_at), not
+    from the branch you are on now."""
+    page = (SRC / "widgets" / "pipelines_page.py").read_text(encoding="utf-8")
+    blocks = page.split("def _fill_blocks")[1].split("\n    def ")[0]
+    assert "replace(ctx, current=started_on(p, ctx.current))" in blocks
+    assert "else branch_at(p, i, ctx.current)" in blocks
+
+
 def test_folded_steps_follow_their_step_when_moved_or_removed():
     """Owner, 2026-12-22: the blocks must fold. A step done starts folded, the
     others open; what the user chose goes with the step when it is moved up or

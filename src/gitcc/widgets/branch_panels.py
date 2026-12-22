@@ -55,16 +55,13 @@ def _exact(timestamp: int) -> str:
 
 
 def branch_commit_row(commit: CompareCommit, shared: bool, other: str | None, project: str | None = None,
-                      activatable: bool = False, check: Gtk.Widget | None = None,
-                      tab: Tab | None = None, tab_start: bool = False,
+                      activatable: bool = False, tab: Tab | None = None, tab_start: bool = False,
                       day_change: str | None = None) -> CommitRow:
     """A commit of one panel: ● only on this side, = the same change on the other
     side, ○ shared (dimmed like =, on a neutral row). `project`: group mode (M19).
-    `activatable`: a click (or Enter) opens the commit in the explorer (M24), shown
-    with a "›". `check`: the explorer's "Pick commits" checkbox (or a placeholder of
-    the same width where a commit cannot be picked). `tab`, `tab_start`,
-    `day_change`: see CommitRow (M25); without a tab, an empty space of its width
-    keeps the rows aligned."""
+    `activatable`: a click (or Enter) opens the commit window (M38), shown with a
+    "›". `tab`, `tab_start`, `day_change`: see CommitRow (M25); without a tab, an
+    empty space of its width keeps the rows aligned."""
     where = "In both branches" if shared else (f"Already in {other} (same change)" if commit.equivalent
                                                 else "Only in this branch")
     prefix = f"{project}: " if project else ""
@@ -74,7 +71,7 @@ def branch_commit_row(commit: CompareCommit, shared: bool, other: str | None, pr
     mark = "○" if shared else ("=" if commit.equivalent else "●")
     row = CommitRow(commit, meta=commit_meta(commit, other), author=commit.author, mark=mark, project=project,
                     dimmed=shared or commit.equivalent, selectable=False,
-                    activatable=activatable, chevron=activatable, check=check, tab=tab, tab_space=True,
+                    activatable=activatable, chevron=activatable, tab=tab, tab_space=True,
                     tab_start=tab_start, day_change=day_change,
                     tooltip=f"{prefix}{commit.oid}\n{commit.summary}\n{commit.author}, {dates}\n{where}")
     if shared:
@@ -84,13 +81,12 @@ def branch_commit_row(commit: CompareCommit, shared: bool, other: str | None, pr
 
 def fill_sides(left: CommitPanel, right: CommitPanel, left_own: Iterable, right_own: Iterable,
                shared: Iterable | None, pairs: Iterable[tuple[Key, Key]], names: tuple[str, str], *,
-               more: bool, on_more: Callable[[], None], footer: str | None = None, checks=None,
+               more: bool, on_more: Callable[[], None], footer: str | None = None,
                now: float | None = None, right_context: Iterable = ()) -> None:
     """Both panels at once (M25): each side's own commits and the shared ones (None:
     "Only differences") by time, with the tabs that link a commit across the two.
     `names`: (left branch, right branch), for "also in develop". `pairs`: the "="
-    pairs as keys. `checks`: the left panel's Pick commits boxes (explorer).
-    `right_context`: group mode, the commits of the projects without the left
+    pairs as keys. `right_context`: group mode, the commits of the projects without the left
     branch (owner, 2026-12-08): on the right by time like shared ones, neutral and
     without a tab (nothing on the left to link to), also with "Only differences"."""
     now = time.time() if now is None else now
@@ -100,7 +96,7 @@ def fill_sides(left: CommitPanel, right: CommitPanel, left_own: Iterable, right_
     left_items, right_items = timeline.side(left_own, shared), timeline.side(right_own, right_shared)
     left_tabs, right_tabs = timeline.tabs(left_items, right_items, pairs, names)
     left_partners, right_partners = timeline.partners(left_items, right_items, pairs)
-    left.fill(timeline.with_gaps(left_items, now), left_tabs, names[1], more, on_more, footer, checks)
+    left.fill(timeline.with_gaps(left_items, now), left_tabs, names[1], more, on_more, footer)
     # The right panel's tabs at the start of its rows: a commit's two tabs face each other.
     right.fill(timeline.with_gaps(right_items, now), right_tabs, names[0], more, on_more, footer,
                tab_start=True)
@@ -146,7 +142,7 @@ class CommitPanel(Gtk.Box):
 
         self.list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         self.list.add_css_class("navigation-sidebar")
-        self._on_activate: Callable | None = None  # (commit, project) → the explorer (M24)
+        self._on_activate: Callable | None = None  # (commit, project) → the commit window (M38)
         self.list.connect("row-activated", lambda _l, row: self._on_activate
                           and isinstance(row, CommitRow) and self._on_activate(row.commit, row.project))
         self._placeholder = Gtk.Label(label=empty_text, margin_top=12, margin_bottom=12, wrap=True)
@@ -167,11 +163,9 @@ class CommitPanel(Gtk.Box):
         self._snap_timer = 0
         self._animation: Adw.TimedAnimation | None = None
         self._goal: float | None = None  # where the running slide ends
-        self._highlighted: CommitRow | None = None
         self._partner_shown: CommitRow | None = None
         self._rows: dict[Key, CommitRow] = {}
         self._other: CommitPanel | None = None
-        self.tabs: dict[Key, Tab] = {}
         self._kind: BranchKind | None = None
         self.set_kind(kind, "")
 
@@ -185,11 +179,6 @@ class CommitPanel(Gtk.Box):
             set_tint(self, kind)
             self._kind = kind
         self._role.set_label(role)
-
-    def add_header_widget(self, widget: Gtk.Widget) -> None:
-        """Buttons at the end of the header ("New branch…", ⋮)."""
-        widget.set_valign(Gtk.Align.CENTER)
-        self._header.append(widget)
 
     def set_count(self, text: str) -> None:
         self._count.set_label(text)
@@ -280,48 +269,23 @@ class CommitPanel(Gtk.Box):
         if self._partner_shown is not None:
             self._partner_shown.add_css_class("gitcc-partner")
 
-    def highlight(self, key: Key | None) -> None:
-        """Mark the commit `key` (project, id) and scroll it into view, or clear the
-        mark (None): the explorer shows here the counterpart of the commit opened on
-        the other side (M25)."""
-        if self._highlighted is not None:
-            self._highlighted.remove_css_class("gitcc-highlight")
-            self._highlighted = None
-        if key is None:
-            return
-        row = self._rows.get(key)
-        if row is None:
-            return
-        row.add_css_class("gitcc-highlight")
-        self._highlighted = row
-        ok, bounds = row.compute_bounds(self.list)
-        if ok:
-            centered = bounds.get_y() - (self._adjustment.get_page_size() - bounds.get_height()) / 2
-            goal = self._whole_row(centered)
-            if goal is not None:
-                self._slide_to(goal)
-
     def set_on_activate(self, callback: Callable | None) -> None:
-        """Rows become clickable: `callback(commit, project)` (M24, the explorer)."""
+        """Rows become clickable: `callback(commit, project)` (M38, the commit window)."""
         self._on_activate = callback
 
     def fill(self, rows: Sequence[Item], tabs: Mapping[Key, Tab], other: str | None,
-             more: bool, on_more: Callable[[], None], footer: str | None = None, checks=None,
+             more: bool, on_more: Callable[[], None], footer: str | None = None,
              tab_start: bool = False) -> None:
         """The items of `timeline.with_gaps` (use `fill_sides`), each commit with its
         tab (`tab_start`: at the start of the rows, mirrored) and its day change;
         `footer` a line at the end ("No common history…"), then "Show more" when
-        `more`. `checks(commit, project)`: the widget in front of an own commit
-        (explorer, Pick commits). The tabs stay readable in `tabs` (the explorer shows
-        an open commit's tab in its view)."""
+        `more`."""
         self.list.remove_all()
-        self._highlighted = self._partner_shown = None
+        self._partner_shown = None
         self._rows = {}
-        self.tabs = dict(tabs)
         for item in rows:
-            check = checks(item.commit, item.project) if checks is not None and not item.shared else None
             row = branch_commit_row(item.commit, item.shared, other, item.project, self._on_activate is not None,
-                                    check, tabs.get(item.key), tab_start, item.gap)
+                                    tabs.get(item.key), tab_start, item.gap)
             self._rows[item.key] = row
             self.list.append(row)
         if footer:

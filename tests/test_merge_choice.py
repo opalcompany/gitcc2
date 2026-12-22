@@ -81,15 +81,15 @@ def test_forward_only_when_the_branch_has_nothing_of_its_own():
 
 
 def test_every_choice_is_listed_with_its_reason_when_impossible():
-    """The four choices always appear, in the same order; an impossible one says
-    why in words (up to date, uncommitted changes, a local branch cannot
-    overwrite), never just disappears."""
+    """The five choices always appear, in the same order (Pull second since
+    2026-12-22); an impossible one says why in words (up to date, uncommitted
+    changes, a local branch cannot overwrite), never just disappears."""
     m = merge_input(p=preview(up_to_date=True), overwrite_refused="Only a remote branch can overwrite it.")
     opts = options(m)
-    assert [o.choice for o in opts] == [Choice.FORWARD, Choice.TIE, Choice.PACK, Choice.OVERWRITE]
-    for option in opts[:3]:
+    assert [o.choice for o in opts] == [Choice.FORWARD, Choice.PULL, Choice.TIE, Choice.PACK, Choice.OVERWRITE]
+    for option in (opts[0], opts[2], opts[3]):
         assert not option.possible and "already has every commit" in option.why_not
-    assert opts[3].why_not == "Only a remote branch can overwrite it."
+    assert opts[4].why_not == "Only a remote branch can overwrite it."
 
     blocked = "Your working tree has uncommitted changes."
     m = merge_input(blocked=blocked)
@@ -105,7 +105,7 @@ def test_overwrite_is_never_preselected():
     choice, nothing is preselected and its button is the destructive one."""
     m = merge_input(comparison((), ("y1",)), preview(up_to_date=True))
     opts = options(m)
-    overwrite = opts[3]
+    overwrite = by_choice(m)[Choice.OVERWRITE]  # by name: Pull made it the fifth (2026-12-22)
     assert overwrite.possible and overwrite.destructive
     assert preselect(opts) is None
 
@@ -238,22 +238,90 @@ def test_more_than_only_on_a_side_that_hit_the_limit():
     assert f"more than {MAX_OUTGOING} commits" in forward.why_not
 
 
-def test_push_to_share_said_only_when_it_can_be_counted():
-    """The push cell counts ("↑ 3 to origin/develop") only when the source is the
-    band's remote branch (the count is then exact); elsewhere the Push page
-    counts, never a number that could be wrong."""
-    from gitcc.widgets.merge_choice import table_rows
+def test_the_table_has_no_push_column_any_more():
+    """Owner, 2026-12-22: the Push column of "In practice" went (the Push page
+    counts what is pushed), its room to the drawing: the rows carry no push words
+    and the window builds one column only, the drawing wider than before."""
+    from gitcc.widgets import merge_choice
+    from gitcc.widgets.merge_choice import BranchRow, table_rows
 
+    assert "push" not in BranchRow.__dataclass_fields__ and not hasattr(merge_choice, "_ahead_after")
     m = merge_input(comparison(("t1",), ("y1", "y2")), compare_ref="origin/develop")
-    assert table_rows(m, by_choice(m)[Choice.TIE])[1].push == "↑ 3 to origin/develop"
-    assert table_rows(m, by_choice(m)[Choice.PACK])[1].push == "↑ 3 to origin/develop, once committed"
-    f = merge_input(comparison(("t1",)), compare_ref="origin/develop")
-    assert "in step" in table_rows(f, by_choice(f)[Choice.FORWARD])[1].push.lower()
-    other = replace(m, compare_ref="nas/develop")
-    assert table_rows(other, by_choice(other)[Choice.TIE])[1].push == "Counted on the Push page"
-    capped = merge_input(comparison(tuple(f"t{i}" for i in range(MAX_OUTGOING)), ("y1",), truncated=True),
-                         compare_ref="origin/develop")
-    assert table_rows(capped, by_choice(capped)[Choice.TIE])[1].push == "Counted on the Push page"
+    for choice in Choice:
+        assert not hasattr(table_rows(m, by_choice(m)[choice])[1], "push"), choice
+    window = _source("merge_window.py")
+    assert 'COLUMNS = ("Commits",)' in window and "row.push" not in window
+    drawing = _source("merge_drawing.py")
+    assert "LANE_GAP = 48" in drawing and "Gtk.Box(spacing=LANE_GAP" in drawing and "RADIUS = 8" in drawing
+
+
+def _pull_input(**kw) -> MergeInput:
+    return merge_input(pull_from=("origin", "develop"), **kw)
+
+
+def test_pull_is_a_way_only_for_a_remote_branch_into_the_branch_you_are_on():
+    """Owner, 2026-12-22: "Merge…" gets a Pull way (fetch, then move forward only,
+    as the header's Pull). Never for a local source (nothing to fetch), never in a
+    group (the header's Pull, all or nothing), never into a branch you are not on,
+    never when the branch has its own commits (a pull cannot move it: no
+    "anyway"); its reason said in words each time."""
+    ok = _pull_input()
+    assert by_choice(ok)[Choice.PULL].possible
+    assert preselect(options(ok)) is Choice.FORWARD  # the simplest stays preselected
+    local = replace(_pull_input(kind=BranchKind.LOCAL), pull_from=None)
+    assert "nothing to fetch" in by_choice(local)[Choice.PULL].why_not
+    away = _pull_input(on="feature")
+    assert "switch to develop" in by_choice(away)[Choice.PULL].why_not
+    assert by_choice(away)[Choice.PULL].commands == () == by_choice(away)[Choice.PULL].command  # no git merge
+    group = _pull_input(group=GroupFacts(2, ("app", "api"), ("app", "api"), ("app: +1", "api: +1")))
+    assert "button at the top" in by_choice(group)[Choice.PULL].why_not
+    diverged = _pull_input(c=comparison(("t1",), ("y1",)), p=preview())
+    pull = by_choice(diverged)[Choice.PULL]
+    assert not pull.possible and "only moves forward" in pull.why_not and not pull.risky
+    blocked = _pull_input(blocked="A merge is in progress.")
+    assert by_choice(blocked)[Choice.PULL].why_not == "A merge is in progress."
+    # Up to date: the fetch may still bring something, so Pull stays possible.
+    assert by_choice(_pull_input(p=preview(up_to_date=True)))[Choice.PULL].possible
+
+
+def test_pull_shows_its_fetch_and_never_a_force():
+    """The Pull way's commands are exactly what Repo.pull runs: a fetch of that
+    remote (--end-of-options, no submodules, no prune) then a fast-forward-only
+    merge of the full remote ref; never --force. Its words, pills and lines say
+    the fetch comes first and may bring commits the drawing cannot show."""
+    from gitcc.widgets.merge_choice import Tone, summary_facts, table_rows
+
+    m = _pull_input()
+    pull = by_choice(m)[Choice.PULL]
+    fetch, merge = pull.commands
+    assert fetch == ("git", "fetch", "--no-recurse-submodules", "--end-of-options", "origin")
+    assert "--ff-only" in merge and merge[-1] == "refs/remotes/origin/develop" and "--end-of-options" in merge
+    assert not any("--force" in part for command in pull.commands for part in command)
+    assert pull.button == "Pull" and not pull.destructive
+    facts = {f.text: f.tone for f in summary_facts(m, pull)}
+    assert facts["Fetches origin first"] is Tone.INFO and facts["Nothing is combined: no conflicts"] is Tone.OK
+    assert any("fetch asks origin" in line for line in practice(m, pull).lines)
+    assert "the fetch brings" in table_rows(m, pull)[1].commits
+    after = after_picture(m, Choice.PULL)
+    assert "the fetch brings" in after.note
+    assert [b.key for b in after.beads] == [b.key for b in after_picture(m, Choice.FORWARD).beads]
+
+
+def test_pull_from_the_window_runs_the_header_pull_of_that_branch():
+    """The window's Pull goes through SyncMixin._pull_branch (Repo.pull: fetch,
+    then --ff-only; diverged after the fetch → nothing merged and the window
+    again), the same path as the header's Pull, only in one repository and on the
+    branch you are on; the Branches page passes the remote branch's (remote,
+    branch) from its own list, never by splitting the name."""
+    chosen = method_body("_on_merge_chosen")
+    assert chosen.index("if option.choice is Choice.PULL:") < chosen.index("elif facts.on is not None")
+    assert "if group is not None or facts.on is not None or facts.pull_from is None:" in chosen
+    assert "await self._pull_branch(remote, branch, name)" in method_body("_pull_from_window")
+    assert "await self._pull_branch(target.remote, target.branch, target.name)" in method_body("_pull")
+    assert "incoming = await self.repo.pull(remote, branch)" in method_body("_pull_branch")
+    page = _source("branches_page.py")
+    assert "pull_from=next(((b.remote, b.branch) for b in state.remote_branches if b.name == source), None)" \
+        in page
 
 
 def test_overwrite_warns_about_everything_it_throws_away():
@@ -301,14 +369,14 @@ def _source(name: str) -> str:
 def test_merge_window_shows_pills_and_a_table_per_branch():
     """M33 (owner, 2026-12-16): "In practice" is the summary pills (each with its
     tone's icon; only warnings and errors colored, a dry run never success green)
-    and a table with one row per branch (chip, Commits, Push; M37 S6: no
-    Afterwards column); lost commits struck through and said; a message field
-    where a commit is made here, one per choice so what is typed stays; the
-    command folded."""
+    and a table with one row per branch (chip, Commits; M37 S6: no Afterwards
+    column; 2026-12-22: no Push column); lost commits struck through and said; a
+    message field where a commit is made here, one per choice so what is typed
+    stays; the command folded."""
     window = _source("merge_window.py")
     assert 'pill.append(Gtk.Image(icon_name=tone.value))' in window
     assert 'Tone.OK: ()' in window and '"success"' not in window
-    assert 'COLUMNS = ("Commits", "Push")' in window
+    assert 'COLUMNS = ("Commits",)' in window
     assert "for index, row in enumerate(rows, start=1):" in window
     assert "Pango.attr_strikethrough_new(True)" in window and '[f"{row.commits} (lost)"]' in window
     assert "commits.append(self._message_field(option.choice, row.message))" in window
@@ -316,12 +384,12 @@ def test_merge_window_shows_pills_and_a_table_per_branch():
     assert 'Gtk.Expander(label="Command" if len(commands) == 1' in window
     css = (SRC / "widgets" / "branch_css.py").read_text(encoding="utf-8")
     assert ".gitcc-pill.error {" in css and ".gitcc-merge-table {" in css
-    # The columns share the room (owner, 2026-12-16: Commits took it all):
-    # every cell expands, every text wraps at the same width.
+    # The texts wrap at CELL_CHARS (owner, 2026-12-22: the room freed by the Push
+    # column goes to the drawing, not to the messages).
     table = window[window.index("def _table("):]
     table = table[:table.index("def _set_tone(")]
-    assert table.count("max_width_chars=CELL_CHARS") == 3  # commits, note, push
-    assert table.count("hexpand=True") >= 2  # commits box, push
+    assert table.count("max_width_chars=CELL_CHARS") == 2  # commits, note
+    assert "hexpand=True" in table  # the commits box
 
 
 def test_summary_pills_say_conflicts_protection_and_losses_with_a_tone():
@@ -380,24 +448,6 @@ def test_messages_are_editable_where_a_commit_is_made_here():
     assert table_rows(away, by_choice(away)[Choice.PACK])[1].message == "Commit t1"
     assert table_rows(m, by_choice(m)[Choice.FORWARD])[1].message is None
 
-
-def test_push_cell_counts_only_when_exact_and_never_pushes():
-    """The push cell counts what is left to push only when the source is the
-    selected remote branch; otherwise the Push page counts; a destination you are
-    not on cannot be pushed (switch first). Only words: the window pushes nothing."""
-    from gitcc.widgets.merge_choice import table_rows
-
-    m = merge_input(comparison(("t1",), ("y1",)), preview(), compare_ref="origin/develop")
-    tie = table_rows(m, by_choice(m)[Choice.TIE])[1]
-    assert tie.push == "↑ 2 to origin/develop"
-    forward = merge_input(comparison(("t1",)), compare_ref="origin/develop")
-    row = table_rows(forward, by_choice(forward)[Choice.FORWARD])[1]
-    assert row.push == "In step with origin/develop: nothing to push"
-    other = merge_input(comparison(("t1",), ("y1",)), preview())
-    assert table_rows(other, by_choice(other)[Choice.TIE])[1].push == "Counted on the Push page"
-    away = elsewhere(comparison(("t1",), ("y1",)), preview())
-    row = table_rows(away, by_choice(away)[Choice.TIE])[1]
-    assert "switch to develop first" in row.push
 
 
 def test_a_pack_puts_the_message_in_workspace():
@@ -700,19 +750,16 @@ def test_without_switching_pack_asks_for_its_message_here():
     assert not by_choice(merge_input())[Choice.PACK].needs_message
 
 
-def test_without_switching_says_your_files_stay_and_how_to_push():
-    """A pill says the files and the branch you are on stay as they are; the push
-    cell that only the branch you are on is pushed (switch to share the
-    destination), never a count as if the destination were current."""
-    from gitcc.widgets.merge_choice import summary_facts, table_rows
+def test_without_switching_says_your_files_stay():
+    """A pill says the files and the branch you are on stay as they are (the Push
+    column, which said how to push the destination, went on 2026-12-22)."""
+    from gitcc.widgets.merge_choice import summary_facts
 
     m = elsewhere(compare_ref="origin/develop", protected=True)
     tie = by_choice(m)[Choice.TIE]
     texts = [f.text for f in summary_facts(m, tie)]
     assert "You stay on feature, your files untouched" in texts
     assert "develop is a protected branch" in texts
-    push = table_rows(m, tie)[1].push
-    assert "Only the branch you are on is pushed" in push and "↑" not in push
 
 
 def test_branches_page_never_switches():
@@ -761,17 +808,18 @@ def test_merge_into_another_branch_runs_without_switching():
     assert "option.commands or ((option.command,) if option.command else ())" in window
 
 
-def test_explorer_picks_only_onto_the_branch_you_are_on():
-    """The explorer's right half is the page's destination; when that is not the
-    branch you are on, cherry-picking (which copies onto the branch you are on) is
-    off with its reason, in the list and on a commit."""
-    explorer = _source("explorer_window.py")
-    assert "self._repo.compare(self.source, self._common, target=self.current)" in explorer
-    assert 'sensitive=self._no_pick is None' in explorer
-    assert "problem = (self._no_pick or" in explorer
-    body = method_body("_on_explore_requested")
-    assert "destination = self._branches_page.destination" in body
-    assert 'on=state.head.head or "a detached HEAD"' in body
+def test_a_commit_opens_compared_with_the_other_panel():
+    """M38 (replaces the explorer, whose cherry-pick only went onto the branch you
+    are on): a commit of the left list opens compared with the destination on the
+    right (also one you are not on), one of the right list with the source; the
+    copy chooses its own destination, any local branch."""
+    page = _source("branches_page.py")
+    left = page.split("self._left.set_on_activate(")[1].split("\n        self.")[0]
+    assert 'self.emit("commit-requested", commit,' in left and 'self.destination or "", ""' in left
+    assert 'self.emit("commit-requested", commit, self.source or "", "")' in page
+    assert "explore-requested" not in page and 'label="Explore…"' not in page
+    body = method_body("_on_commit_requested")
+    assert "CommitWindow(self, repo, commit, other or None, project or None)" in body
 
 
 def test_merged_into_toast_says_you_stayed():

@@ -30,10 +30,14 @@ from gitcc.widgets.branch_css import BranchKind, rgb
 from gitcc.widgets.branch_style import BranchChip
 from gitcc.widgets.merge_choice import FROM, TO, Bead, Look, Mark, Picture, bars, lines, new_on_top, where
 
-ROW = 30  # px per bead row; the labels have the same height, so rows line up
-LANE = 40  # px between the two columns when their names are not placed yet
-MARGIN = 14  # px left of the first column
-RADIUS = 7
+# Wider since the "In practice" table lost its Push column (owner, 2026-12-22: the
+# room to the drawing, not to the messages): the columns further apart, the beads
+# and rows bigger.
+ROW = 34  # px per bead row; the labels have the same height, so rows line up
+LANE = 72  # px between the two columns when their names are not placed yet
+LANE_GAP = 48  # px between the two columns' names (their beads are under them)
+MARGIN = 16  # px left of the first column
+RADIUS = 8
 SHARED_ALPHA = 0.45
 LINE_ALPHA = 0.7
 
@@ -72,7 +76,7 @@ class MergeDrawing(Gtk.Box):
 
         self._title = Gtk.Label(xalign=0, wrap=True, valign=Gtk.Align.END, css_classes=["heading"])
         self.append(self._title)
-        self._lanes = Gtk.Box(spacing=layout.GAP, valign=Gtk.Align.END)
+        self._lanes = Gtk.Box(spacing=LANE_GAP, valign=Gtk.Align.END)
         self.append(self._lanes)
 
         rows = Gtk.Box(spacing=layout.INNER)

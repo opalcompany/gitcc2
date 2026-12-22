@@ -20,7 +20,7 @@ def test_the_merge_window_has_no_ticks_and_runs_one_merge():
     for gone in ("Then", "Tick", "offered", "DELETES"):
         assert not hasattr(merge_choice, gone), gone
     window = _source("merge_window.py")
-    assert 'COLUMNS = ("Commits", "Push")' in window
+    assert 'COLUMNS = ("Commits",)' in window  # the Push column went too (2026-12-22)
     assert "_then" not in window and "step" not in window.split('"""', 2)[2]
     chosen = method_body("_on_merge_chosen")
     assert "then=" not in chosen and "_after_merge" not in chosen

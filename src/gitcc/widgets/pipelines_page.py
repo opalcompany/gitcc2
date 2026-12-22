@@ -34,6 +34,7 @@ from gitcc.git.pipelines import (
     PipelineLocked,
     State,
     abandon,
+    branch_at,
     check,
     context_of,
     current_at,
@@ -45,6 +46,7 @@ from gitcc.git.pipelines import (
     set_message,
     start,
     start_problem,
+    started_on,
     state as state_of,
     step_done,
     step_waiting,
@@ -108,6 +110,8 @@ class PipelinesPage(Gtk.Box):
         self._dry_asked: set[tuple[str, int]] = set()
         self._dry_base: tuple | None = None
         self._dry_version = 0
+        self._dry_skipped = False  # a dry run was not asked because the page was hidden
+        self.connect("map", lambda *_: self._on_map())
         # Steps folded or unfolded by the user, per pipeline name and step index
         # (owner, 2026-12-22); the rest follows words.folded_by_default.
         self._folds: dict[str, dict[int, bool]] = {}
@@ -314,6 +318,14 @@ class PipelinesPage(Gtk.Box):
                 words.unpushed_note(state), context_of(state) if state is not None else None,
                 state.head.oid if state is not None else None)
 
+    def _on_map(self) -> None:
+        """The page is shown: the dry runs skipped while it was hidden are asked
+        now (the blocks are built again once, with them on their way)."""
+        if self._dry_skipped:
+            self._dry_skipped = False
+            self._last_key = None
+            self._render()
+
     def _render_now(self) -> bool:
         self._render_source = 0
         base = self._shown_key()
@@ -390,16 +402,22 @@ class PipelinesPage(Gtk.Box):
                 status = WAITING if waiting else NEXT
             else:
                 status = LATER
-            # Started: the steps already done changed the repository, so the branch
-            # you are on is the real one from the next step on.
-            cur = current_at(p.blocks, i, ctx.current) if editable else ctx.current
+            # Started: a step done says the branch you were on then (L4, review
+            # 2026-12-22); the steps done changed the repository, so the branch you
+            # are on is the real one from the next step on (pipelines.branch_at).
+            cur = current_at(p.blocks, i, ctx.current) if editable else branch_at(p, i, ctx.current)
             key = (p.name, i)
             dry = None
             run: dict = {}
             if status == NEXT or (editable and i == preview and problems[i] is None):
                 # The next step; in a draft, step 1 as a preview (owner, 2026-12-22).
                 dry = self._dry.get(key)
-                if dry is None and key not in self._dry_asked:
+                if dry is None and key not in self._dry_asked and not self.get_mapped():
+                    # L1 (review 2026-12-22): never read a dry run for a page nobody
+                    # sees (each refresh changing the branches would read it again);
+                    # asked when the page is shown (_on_map).
+                    self._dry_skipped = True
+                elif dry is None and key not in self._dry_asked:
                     self._dry_asked.add(key)
                     GLib.idle_add(lambda k=key: self.emit("dry-run-requested", *k) and False)
                 run = dict(dry=dry, preview=status != NEXT)
@@ -427,8 +445,11 @@ class PipelinesPage(Gtk.Box):
             self._views.append(view)
             self._blocks.append(view)
             statuses.append(status)
-        # The strip starts from the repository as it is now ("not there yet").
-        self._overview.show(story(p.blocks, ctx), statuses)
+        # The strip starts from the repository as it is now ("not there yet"); a run
+        # from the branch you were on at Start (L4, review 2026-12-22: a done step's
+        # chips were colored by the branch you are on now).
+        told = story(p.blocks, ctx if editable else replace(ctx, current=started_on(p, ctx.current)))
+        self._overview.show(told, statuses)
         if not editable:
             return
         end = current_at(p.blocks, len(p.blocks), ctx.current)

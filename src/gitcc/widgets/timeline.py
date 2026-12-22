@@ -119,19 +119,6 @@ def tab_marks(left: Sequence[Item], right: Sequence[Item], pairs: Iterable[tuple
     return marks
 
 
-def counterpart(key: Key, shared: Iterable[Key], pairs: Iterable[tuple[Key, Key]]) -> Key | None:
-    """The same commit in the other list: itself when shared, its partner when it is
-    one of an "=" pair, else None (the explorer highlights it, M25)."""
-    if key in set(shared):
-        return key
-    for a, b in pairs:
-        if key == a:
-            return b
-        if key == b:
-            return a
-    return None
-
-
 Tabs = dict[Key, Tab]
 
 

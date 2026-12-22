@@ -22,22 +22,25 @@ from gitcc.widgets.type_pills import fill_type_pills, type_pills_box
 GO = "go"  # the response id of the action
 
 
+def line_widget(line: Line) -> Gtk.Widget:
+    """The text of one line: its words, or with `parts` the branches as chips (owner,
+    2026-12-15). Also the commit window's "on [x] · not in [y]" (M38)."""
+    if line.parts:
+        text = Sentence(hexpand=True)
+        text.set_parts([Chip(p.name, p.kind) if isinstance(p, Ref) else p for p in line.parts], heading=False)
+        accessible_label(text, line.text)
+        return text
+    # Never ellipsized: a URL or a name cut short would hide where things go.
+    return Gtk.Label(label=line.text, xalign=0, hexpand=True, selectable=True, wrap=True,
+                     wrap_mode=Pango.WrapMode.WORD_CHAR, css_classes=["monospace"] if line.mono else [])
+
+
 def _lines(lines: tuple[Line, ...]) -> Gtk.Widget:
     grid = Gtk.Grid(column_spacing=layout.GAP, row_spacing=layout.INNER)
     for row, line in enumerate(lines):
         grid.attach(Gtk.Label(label=line.label, xalign=0, valign=Gtk.Align.START,
                               css_classes=["dim-label"]), 0, row, 1, 1)
-        if line.parts:
-            # Branches and remote branches as the pages show them (owner, 2026-12-15).
-            text = Sentence(hexpand=True)
-            text.set_parts([Chip(p.name, p.kind) if isinstance(p, Ref) else p for p in line.parts],
-                           heading=False)
-            accessible_label(text, line.text)
-        else:
-            # Never ellipsized: a URL or a name cut short would hide where things go.
-            text = Gtk.Label(label=line.text, xalign=0, hexpand=True, selectable=True, wrap=True,
-                             wrap_mode=Pango.WrapMode.WORD_CHAR, css_classes=["monospace"] if line.mono else [])
-        grid.attach(text, 1, row, 1, 1)
+        grid.attach(line_widget(line), 1, row, 1, 1)
     return grid
 
 

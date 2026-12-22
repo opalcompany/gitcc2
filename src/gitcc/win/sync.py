@@ -114,8 +114,14 @@ class SyncMixin:
         target = self._pull_target(self.repo.state if self.repo else None)
         if target is None:
             return
+        await self._pull_branch(target.remote, target.branch, target.name)
+
+    async def _pull_branch(self, remote: str, branch: str, name: str) -> None:
+        """Pull `remote`/`branch` (`name`) into the current branch: the header's Pull
+        (the selected remote branch) and the "Merge…" window's Pull way (its source,
+        owner 2026-12-22). Fetch, then fast-forward only (Repo.pull)."""
         try:
-            incoming = await self.repo.pull(target.remote, target.branch)
+            incoming = await self.repo.pull(remote, branch)
         except NotFastForwardError as exc:
             # Never merge silently (CLAUDE.md §4.7): hand over to the Branches page and
             # its "Merge…" window with the remote branch as source (M31, owner
@@ -130,9 +136,9 @@ class SyncMixin:
                 self.toast(f"Cannot fast-forward: your branch and {exc.target} have diverged. Merge them here.")
             return
         if incoming:
-            self.toast(f"Pulled {summaries.plural(incoming, 'commit')} from {target.name}")
+            self.toast(f"Pulled {summaries.plural(incoming, 'commit')} from {name}")
         else:
-            self.toast(f"Already up to date with {target.name}")
+            self.toast(f"Already up to date with {name}")
 
     def _select_remote(self, name: str) -> None:
         """One remote selection everywhere; in group mode one choice for the whole

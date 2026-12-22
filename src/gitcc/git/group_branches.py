@@ -15,11 +15,9 @@ from dataclasses import dataclass
 
 from gitcc import config
 
-from .branches import cherry_verdict
 from .merge import Strategy, verdict
 from .models import (
     BranchComparison,
-    CherryPickPreview,
     CompareCommit,
     DeletePlan,
     MergePreview,
@@ -226,7 +224,7 @@ class GroupMergePreview:
 
 @dataclass(frozen=True)
 class GroupMergeVerdict:
-    """The verdict of a group merge, and of a group cherry-pick (group_pick_verdict)."""
+    """The verdict of a group merge."""
 
     can_run: bool
     lines: tuple[str, ...]  # one per project: "app: 2 incoming commits, no conflicts"
@@ -267,47 +265,6 @@ def group_merge_verdict(preview: GroupMergePreview, strategy: Strategy,
         reasons.append("Already up to date in every project.")
     reason = "; ".join(reasons) if reasons else None
     return GroupMergeVerdict(reason is None, tuple(lines), reason, tuple(projects), incoming)
-
-
-@dataclass(frozen=True)
-class GroupPickPreview:
-    """Explorer step B2: the chained dry run of each project's ticked commits."""
-
-    orders: tuple[tuple[str, tuple[str, ...]], ...]  # project → full ids, oldest first
-    previews: tuple[tuple[str, CherryPickPreview], ...]
-    problems: tuple[tuple[str, str], ...] = ()  # projects where the dry run failed
-
-
-def group_pick_verdict(preview: GroupPickPreview, shorts: Mapping[str, str],
-                       blocked: Mapping[str, str] | None = None) -> GroupMergeVerdict:
-    """All or nothing (owner, 2026-12-07): the group cherry-pick runs only if every
-    project with ticked commits copies them without conflicts; a conflict stopping
-    halfway could not be undone cleanly in the other projects, so that project is
-    copied alone first. `shorts`: full id → short id; `blocked`: projects where no
-    cherry-pick can start now (branches.cherry_pick_blocked), by label. The verdict's
-    `incoming` counts the commits copied, all projects together."""
-    blocked = dict(blocked or {})
-    orders = dict(preview.orders)
-    lines, projects, copied, reasons = [], [], 0, []
-    for label, p in preview.previews:
-        v = cherry_verdict(p, shorts)
-        n = len(orders.get(label, ()))
-        lines.append(f"{label}: {n} commit{'s' if n != 1 else ''} · {v.text[0].lower()}{v.text[1:]}")
-        if label in blocked:
-            reasons.append(f"{label}: {blocked[label]}")
-        elif v.risky:
-            reasons.append(f"{label}: {v.text[0].lower()}{v.text[1:]} — cherry-pick it alone in Project mode "
-                           "first, resolve, then the group")
-        elif not v.can_run:
-            reasons.append(f"{label}: {v.text}")
-        projects.append(label)
-        copied += n
-    lines += [f"{label}: dry run failed: {problem}" for label, problem in preview.problems]
-    reasons += [f"{label}: dry run failed" for label, _problem in preview.problems]
-    if not projects and not reasons:
-        reasons.append("No commit ticked.")
-    reason = "; ".join(reasons) if reasons else None
-    return GroupMergeVerdict(reason is None, tuple(lines), reason, tuple(projects), copied)
 
 
 @dataclass(frozen=True)

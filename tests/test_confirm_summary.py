@@ -225,8 +225,10 @@ def test_merge_window_closes_when_its_branches_change():
 def test_pull_that_cannot_fast_forward_opens_the_merge_window():
     """A pull that cannot fast-forward never merges by itself (§4.7): it opens the
     Branches page with the remote branch as source and the "Merge…" window for it
-    (owner, 2026-12-15), only when the page really selected that branch."""
-    pull = method_body("_pull")
+    (owner, 2026-12-15), only when the page really selected that branch. The
+    header's Pull and the window's Pull way share this path (_pull_branch,
+    2026-12-22)."""
+    pull = method_body("_pull_branch")
     assert "self._branches_page.show_merge(exc.target)" in pull
     assert "facts.source == exc.target and self._open_merge_window()" in pull
 

@@ -369,3 +369,24 @@ def test_a_commit_after_a_pack_proposes_the_packs_message():
     assert pack_before((PACK, commit), 1) == PACK
     assert pack_before((PACK, commit, commit), 2) is None
     assert pack_before((PUSH_ORIGIN, commit), 1) is None
+
+
+def test_a_run_counts_the_branches_from_where_it_started():
+    """L4 (review 2026-12-22): the comic strip colored a done step's chips by the
+    branch you are on now, not by the one you were on then. A run counts from its
+    restore point's branch (an older run's: its first step's), a step done says
+    its own (Noted.on), the steps still to run count from the branch you are on
+    now (the steps done changed it); a draft counts from now."""
+    from gitcc.git.pipelines import branch_at, started_on
+    switch = Block(Action.SWITCH, target="develop")
+    blocks = (Block(Action.COMMIT, target="develop_local"), switch, PACK, Block(Action.COMMIT, target="develop"))
+    draft = Pipeline("flow", blocks)
+    assert started_on(draft, "main") == "main"
+    assert branch_at(draft, 2, "develop_local") == "develop"
+    run = Pipeline("flow", blocks, Run(done=(Noted(on="develop_local"), Noted(on="develop_local")),
+                                       start=Noted(on="develop_local")))
+    assert started_on(run, "develop") == "develop_local"
+    assert branch_at(run, 0, "develop") == "develop_local" and branch_at(run, 1, "develop") == "develop_local"
+    assert branch_at(run, 2, "develop") == "develop" and branch_at(run, 3, "develop") == "develop"
+    older = Pipeline("flow", blocks, Run(done=(Noted(on="develop_local"),)))
+    assert started_on(older, "develop") == "develop_local"

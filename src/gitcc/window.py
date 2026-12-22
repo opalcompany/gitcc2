@@ -317,7 +317,7 @@ class MainWindow(RunMixin, TrustMixin, LifecycleMixin, MenuMixin, GroupModeMixin
         self._branches_page = BranchesPage()
         # Every branch in one table (M35): read-only, its steps on the other pages.
         self._repository_page = RepositoryPage()
-        self._repository_page.connect("explore-requested", self._on_repository_explore)
+        self._repository_page.connect("commit-requested", self._on_repository_commit)
         # Sequences of single actions, one step at a time (M37).
         self._pipelines_page = PipelinesPage()
         self._pipelines_page.connect("start-requested", lambda _p, name: self._run(self._start_pipeline(name)))
@@ -351,8 +351,7 @@ class MainWindow(RunMixin, TrustMixin, LifecycleMixin, MenuMixin, GroupModeMixin
         self._workspace_page.connect("toast", lambda _p, message: self.toast(message))
         self._branches_page.connect("merge-window-requested", lambda *_: self._open_merge_window())
         self._branches_page.connect("merge-facts-changed", lambda *_: self._feed_merge_window())
-        self._branches_page.connect("explore-requested", self._on_explore_requested)
-        self._branches_page.connect("group-explore-requested", self._on_group_explore_requested)
+        self._branches_page.connect("commit-requested", self._on_commit_requested)
         self._branches_page.connect("abort-requested", lambda _p, operation: self._confirm_abort(operation))
         self._branches_page.connect("continue-requested", lambda *_: self._run(self._continue_cherry_pick))
         self._branches_page.connect("refresh-requested", lambda *_: self.activate_action("win.refresh"))

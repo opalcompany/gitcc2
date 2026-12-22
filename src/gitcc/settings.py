@@ -158,10 +158,3 @@ class Settings:
         per_repo[remote] = list(urls)
         known[str(path)] = per_repo
         self.set("known_push_urls", known)
-
-    def remove_recent(self, path: Path) -> None:
-        entry = str(path)
-        self._data["recent_repos"] = [p for p in self.get("recent_repos") if p != entry]
-        if self._data.get("last_repo") == entry:
-            self._data["last_repo"] = None
-        self.save()

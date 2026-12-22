@@ -14,11 +14,9 @@ from conftest import commit_file, git
 from gitcc.git.group_branches import (
     GroupComparison,
     GroupMergePreview,
-    GroupPickPreview,
     deletable_names,
     group_locals,
     group_merge_verdict,
-    group_pick_verdict,
     remote_deletion,
     group_sources,
     in_projects,
@@ -31,7 +29,6 @@ from gitcc.git.merge import Strategy
 from gitcc.git.models import (
     BranchComparison,
     BranchHeader,
-    CherryPickPreview,
     CompareCommit,
     DeletePlan,
     FileChange,
@@ -438,109 +435,6 @@ def test_group_merge_failing_in_one_project_puts_every_project_back(tmp_path):
     assert not (paths[0] / "new.txt").exists()
 
 
-def pick_preview(oids, conflict=None, empty=None) -> CherryPickPreview:
-    return CherryPickPreview(tuple(oids), conflict_commit=conflict, conflicts=("a.py",) if conflict else (),
-                             empty_commit=empty)
-
-
-def test_group_pick_verdict_all_or_nothing():
-    """Explorer step B2 (owner, 2026-12-07): the group cherry-pick runs only if every
-    project with ticked commits copies them cleanly; one expected conflict, a commit
-    that would change nothing, a project that cannot start one now, or a failed dry
-    run keeps the whole cherry-pick off, naming the project."""
-    a, b, c = ("a" * 40, "b" * 40, "c" * 40)
-    shorts = {oid: oid[:7] for oid in (a, b, c)}
-    orders = (("app", (a, b)), ("api", (c,)))
-    clean = GroupPickPreview(orders, (("app", pick_preview((a, b))), ("api", pick_preview((c,)))))
-    v = group_pick_verdict(clean, shorts)
-    assert v.can_run and v.projects == ("app", "api") and v.incoming == 3
-    assert v.lines == ("app: 2 commits · no conflicts expected", "api: 1 commit · no conflicts expected")
-    conflict = GroupPickPreview(orders, (("app", pick_preview((a, b))), ("api", pick_preview((c,), conflict=c))))
-    v = group_pick_verdict(conflict, shorts)
-    assert not v.can_run and "api: conflict in commit ccccccc (1 file)" in v.reason
-    empty = GroupPickPreview(orders, (("app", pick_preview((a, b), empty=a)), ("api", pick_preview((c,)))))
-    assert "app: Commit aaaaaaa would change nothing" in group_pick_verdict(empty, shorts).reason
-    assert "app: uncommitted" in group_pick_verdict(clean, shorts, {"app": "uncommitted changes"}).reason
-    failed = GroupPickPreview(orders, (("app", pick_preview((a, b))),), (("api", "bad id"),))
-    v = group_pick_verdict(failed, shorts)
-    assert not v.can_run and "api: dry run failed" in v.reason and "api: dry run failed: bad id" in v.lines
-    assert group_pick_verdict(GroupPickPreview((), ()), shorts).reason == "No commit ticked."
-
-
-def _picks_everywhere(paths: list[Path]) -> tuple[dict[str, list[str]], dict[Path, str]]:
-    """A branch "topic" with one commit in every project; back on main. Returns the
-    commits to pick per project and each project's main commit."""
-    orders, heads = {}, {}
-    for p in paths:
-        git(p, "switch", "-q", "-c", "topic")
-        commit_file(p, "picked.txt", f"{p.name}\n", f"Pick in {p.name}")
-        orders[p.name] = [git(p, "rev-parse", "HEAD").strip()]
-        git(p, "switch", "-q", "main")
-        heads[p] = git(p, "rev-parse", "HEAD").strip()
-    return orders, heads
-
-
-def _shorts(orders: dict[str, list[str]]) -> dict[str, str]:
-    return {oid: oid[:7] for oids in orders.values() for oid in oids}
-
-
-def test_group_cherry_pick_in_every_project(tmp_path):
-    """A clean group cherry-pick copies each project's commits onto the group's
-    branch there, recording the origin (-x), and says how many each got."""
-    paths = [make_project(tmp_path, n) for n in ("app", "api", "web")]
-    orders, _heads_before = _picks_everywhere(paths)
-
-    async def scenario():
-        group = await _group(paths)
-        return await group.cherry_pick(orders, _shorts(orders))
-
-    assert run(scenario()) == [("app", 1), ("api", 1), ("web", 1)]
-    for p in paths:
-        assert (p / "picked.txt").read_text() == f"{p.name}\n"
-        assert "cherry picked from commit" in git(p, "log", "-1", "--format=%B")
-
-
-def test_group_cherry_pick_refused_when_a_conflict_is_expected_anywhere(tmp_path):
-    """A conflict predicted in one project: nothing is copied anywhere (a stop halfway
-    could not be undone cleanly in the others), and the refusal names the project."""
-    paths = [make_project(tmp_path, n) for n in ("app", "api")]
-    orders, heads = _picks_everywhere(paths)
-    commit_file(paths[1], "picked.txt", "main's own version\n", "Clash")
-    heads[paths[1]] = git(paths[1], "rev-parse", "HEAD").strip()
-
-    async def scenario():
-        group = await _group(paths)
-        with pytest.raises(ValueError, match="api: conflict in commit"):
-            await group.cherry_pick(orders, _shorts(orders))
-
-    run(scenario())
-    assert [git(p, "rev-parse", "HEAD").strip() for p in paths] == [heads[p] for p in paths]
-
-
-def test_group_cherry_pick_failing_in_one_project_puts_every_project_back(tmp_path):
-    """The dry run is clean, but Git refuses in the second project (another Git
-    process holds its index lock; an untracked file in the way is refused before
-    anything runs since 2026-12-16, test_pick_untracked): the first project, already
-    done, goes back to its previous commit by itself (reset --merge), the third is
-    never touched, nothing is left in progress, and the error says where and why."""
-    paths = [make_project(tmp_path, n) for n in ("app", "api", "web")]
-    orders, heads = _picks_everywhere(paths)
-    (paths[1] / ".git" / "index.lock").write_text("")
-
-    async def scenario():
-        group = await _group(paths)
-        with pytest.raises(GroupUndoneError) as info:
-            await group.cherry_pick(orders, _shorts(orders))
-        return info.value
-
-    error = run(scenario())
-    assert [git(p, "rev-parse", "HEAD").strip() for p in paths] == [heads[p] for p in paths]
-    assert error.project == "api" and error.undone == ["app"] and error.not_back == []
-    assert not (paths[1] / "picked.txt").exists()
-    assert not (paths[0] / "picked.txt").exists()
-    assert not any((p / ".git" / "CHERRY_PICK_HEAD").exists() for p in paths)
-
-
 def test_group_overwrite_with_the_remote_branch(tmp_path):
     """Overwrite in the group: each project's plan lists what it loses, then every
     project's branch is exactly its origin/main."""
@@ -886,15 +780,14 @@ def test_context_keeps_the_right_list_in_one_span_of_time():
     assert summaries.context_note("feat", [], 2) == ""
 
 
-def test_explorer_shows_context_and_never_compares_it():
-    """The group explorer's right list holds the context commits too (a click on one
-    in the Branches view opens it there); its commit view has ⇄ Other side off with
-    the reason, and Browse does not speak of differences: in a project without the
-    source there is nothing to compare with (a "0 files differ" would mislead)."""
+def test_a_context_commit_is_never_compared_with_a_branch_its_project_lacks():
+    """M38: a commit of a project shown as context (it has no left branch) opens in
+    the commit window of its project; the other panel's branch is not there, so
+    the window never compares with it (a "0 files differ" or a git error would
+    mislead) and starts from the branch that project is on."""
     widgets = Path(summaries.__file__).parent
-    explorer = (widgets / "explorer_window.py").read_text(encoding="utf-8")
-    assert "right_context=self._context()" in explorer and "no_other=no_other" in explorer
-    assert "[*lists[1], *self._context()]" in explorer  # found when opened from the Branches view
-    view = (widgets / "explorer_commit.py").read_text(encoding="utf-8")
-    assert 'self._tab_buttons["other"].set_sensitive(no_other is None)' in view
-    assert "self._other_oid = (lambda: None) if no_other else other_oid" in view
+    view = (widgets / "group_branches_view.py").read_text(encoding="utf-8")
+    assert 'self.source or "", project or ""' in view and "explore-requested" not in view
+    window = (widgets / "commit_window.py").read_text(encoding="utf-8")
+    assert "if compare_with not in (*local, *remote):\n            compare_with = None" in window
+    assert "self._first = compare_with or self._current" in window

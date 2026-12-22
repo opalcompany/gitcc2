@@ -21,16 +21,28 @@ class Cell:
     text: str
     tooltip: str
     tone: str | None = None
+    # The pill drawn in parts (owner, 2026-12-22: "more expressive"): (text, tone)
+    # each, "↑3" in the ahead color and "↓5" in the behind one, a tone None for a
+    # side that counts nothing (left plain); () = one plain pill of `text`.
+    segments: tuple[tuple[str, str | None], ...] = ()
 
 
 NONE = "–"
 DISTANCE = "distance-"
+SYNC = "sync-"
+
+
+def _counts(ahead: int, behind: int, ahead_tone: str, behind_tone: str) -> tuple[tuple[str, str | None], ...]:
+    """↑ and ↓ as two parts of one pill, each in its color only when it counts."""
+    return ((f"↑{ahead}", ahead_tone if ahead else None), (f"↓{behind}", behind_tone if behind else None))
 
 
 def measure_title(measure: str) -> str:
-    """A "vs" column's title: "vs main" (the branch's name, the remote said in the
-    header sentence)."""
-    return f"vs {short(measure).split('/', 1)[1] if measure.startswith('refs/remotes/') else short(measure)}"
+    """A "vs" column's title: "vs origin/main" for a remote branch, "vs main" for a
+    local one (owner, 2026-12-22: both are measured against). A column title is
+    text in GTK 4.14 (no chip there): the header sentence above shows them as
+    chips, in the same order."""
+    return f"vs {short(measure)}"
 
 
 def measure_cell(row: BranchRow, index: int, measure: str) -> Cell:
@@ -46,12 +58,14 @@ def measure_cell(row: BranchRow, index: int, measure: str) -> Cell:
         return Cell(NONE, f"Not compared with {name}")
     side = short(row.newest.ref)
     if not d.ahead and not d.behind:
-        return Cell("same", f"{side} is the same commit as {name}", DISTANCE + "merged")
+        return Cell("same", f"{side} is the same commit as {name}", DISTANCE + "merged",
+                    (("= same", DISTANCE + "merged"),))
     words = [f"{plural(d.ahead, 'commit')} not in {name}" if d.ahead else f"fully merged into {name}",
              f"{name} has {plural(d.behind, 'commit')} that {side} has not" if d.behind else
              f"{name} has nothing new"]
     return Cell(f"↑{d.ahead} ↓{d.behind}", f"{side}: " + "; ".join(words),
-                DISTANCE + distance_tone(d.ahead, d.behind))
+                DISTANCE + distance_tone(d.ahead, d.behind),
+                _counts(d.ahead, d.behind, DISTANCE + "ahead", DISTANCE + "behind"))
 
 
 def upstream_cell(row: BranchRow) -> Cell:
@@ -65,11 +79,11 @@ def upstream_cell(row: BranchRow) -> Cell:
     if d is None:
         return Cell("gone", f"Its upstream {upstream} is not here: deleted on the remote, or not fetched yet")
     if not d.ahead and not d.behind:
-        return Cell("in step", f"In step with {upstream}")
+        return Cell("in step", f"In step with {upstream}", segments=(("= in step", DISTANCE + "merged"),))
     parts = [f"{plural(d.ahead, 'commit')} to push" if d.ahead else "",
              f"{plural(d.behind, 'commit')} to pull" if d.behind else ""]
     return Cell(f"↑{d.ahead} ↓{d.behind}", f"{', '.join(p for p in parts if p)}, compared with {upstream}",
-                sync_kind(d.ahead, d.behind))
+                sync_kind(d.ahead, d.behind), _counts(d.ahead, d.behind, SYNC + "ahead", SYNC + "behind"))
 
 
 def age_of(row: BranchRow, now: float) -> str:
@@ -96,11 +110,10 @@ def also_on(row: BranchRow) -> str | None:
     return f"Also on the remote as {remote}{upstream}"
 
 
-def explore_source(row: BranchRow) -> str | None:
-    """The branch Explore… opens on the left, against the current branch: the local
-    branch, or for the current one its remote side (the current branch is the right
-    side already); None when there is nothing to compare."""
-    if row.local is not None and not row.current:
+def tip_source(row: BranchRow) -> str | None:
+    """The branch whose newest commit "Open last commit…" opens in the commit window
+    (M38, owner 2026-12-22; was Explore…): the local side, else the remote one."""
+    if row.local is not None:
         return short(row.local.ref)
     if row.remote is not None:
         return short(row.remote.ref)
@@ -111,6 +124,16 @@ def deletable(row: BranchRow) -> str | None:
     """The local branch the row's menu offers to delete (Delete branch…, its own
     rules and dialog); never the current one, never a remote-only row."""
     return short(row.local.ref) if row.local is not None and not row.current else None
+
+
+def deletable_names(rows, protected, group: bool = False) -> tuple[str, ...]:
+    """The page's "Delete a branch… ▾" (owner, 2026-12-22: deleting moved here from
+    the Branches page): every local branch that can go, by name, from every row
+    (never only those the filters show); never the current branch (the group's in
+    group mode), never a protected one. Delete branch… still asks with its own
+    rules."""
+    names = {group_deletable(row) if group else deletable(row) for row in rows}
+    return tuple(sorted(n for n in names if n is not None and n not in set(protected)))
 
 
 def where_choices(remote: str | None) -> tuple[tuple[Where, str], ...]:

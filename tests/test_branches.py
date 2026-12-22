@@ -1,5 +1,5 @@
-"""Branches page (CLAUDE.md §4.6): comparison, cherry-pick rules, chained dry run,
-cherry-pick execution, conflicts, Continue and Abort."""
+"""Branches page (CLAUDE.md §4.6): comparison, cherry-pick rules, the copy's dry
+run (M38), cherry-pick execution, conflicts, Continue and Abort."""
 
 from __future__ import annotations
 
@@ -11,18 +11,10 @@ import pytest
 
 from conftest import commit_file, git
 from gitcc.git import parsers
-from gitcc.git.branches import (
-    cherry_pick_args,
-    cherry_pick_blocked,
-    cherry_verdict,
-    not_pickable,
-    pick_order,
-)
-from gitcc.git.merge import Badge, Strategy
+from gitcc.git.branches import cherry_pick_args, cherry_pick_blocked
+from gitcc.git.merge import Strategy
 from gitcc.git.models import (
     BranchHeader,
-    CherryPickPreview,
-    CompareCommit,
     ConfigValue,
     FileChange,
     Identity,
@@ -44,10 +36,6 @@ async def open_repo(path: Path) -> Repo:
     repo = await Repo.open(GitRunner(), path)
     await repo.refresh()
     return repo
-
-
-def commit(oid: str, parents: tuple[str, ...] = ("p" * 40,), equivalent: bool = False) -> CompareCommit:
-    return CompareCommit(oid, oid[:7], f"summary {oid[:1]}", "Alice", 0, parents, equivalent)
 
 
 def state(changes=(), operation=Operation.NONE, identity=True) -> RepoState:
@@ -93,25 +81,6 @@ def _snapshot(repo_dir: Path) -> tuple[str, str, str]:
 # ---------------------------------------------------------------------------
 
 
-def test_pick_order_is_history_order():
-    """Ticked commits are applied oldest first, in the order of the source branch
-    history, whatever the order in which they were ticked (the source list is
-    newest first)."""
-    newest_first = [commit(D1), commit(C1), commit(B1), commit(A1)]
-    assert pick_order(newest_first, {D1, A1}) == [A1, D1]
-    assert pick_order(newest_first, {C1, B1, D1}) == [B1, C1, D1]
-    assert pick_order(newest_first, set()) == []
-
-
-def test_not_pickable():
-    """Commits already in the current branch ("="), merge commits (would need -m)
-    and root commits (no parent for the dry run) cannot be ticked."""
-    assert not_pickable(commit(A1)) is None
-    assert "Already" in not_pickable(commit(A1, equivalent=True))
-    assert "Merge" in not_pickable(commit(A1, parents=(B1, C1)))
-    assert "First commit" in not_pickable(commit(A1, parents=()))
-
-
 def test_cherry_pick_args():
     """-x only with "Record origin"; only full hex ids reach the command line (an
     abbreviated id or anything looking like an option is refused), after
@@ -133,19 +102,6 @@ def test_cherry_pick_blocked():
     assert "name and email" in cherry_pick_blocked(state(identity=False))
     assert "merge" in cherry_pick_blocked(state(operation=Operation.MERGE))
     assert "cherry-pick" in cherry_pick_blocked(state(operation=Operation.CHERRY_PICK))
-
-
-def test_cherry_verdicts():
-    """Badge: clean (check icon, never success green), a conflict naming the
-    commit and the number of files ("… anyway" + confirmation), or a commit that
-    would change nothing (blocked: git would stop on it)."""
-    shorts = {A1: "aaaaaaa", B1: "bbbbbbb"}
-    v = cherry_verdict(CherryPickPreview((A1, B1)), shorts)
-    assert v.text == "No conflicts expected" and v.badge is Badge.OK and v.can_run and not v.risky
-    v = cherry_verdict(CherryPickPreview((A1, B1), conflict_commit=B1, conflicts=("x", "y")), shorts)
-    assert v.text == "Conflict in commit bbbbbbb (2 files)" and v.can_run and v.risky
-    v = cherry_verdict(CherryPickPreview((A1,), empty_commit=A1), shorts)
-    assert "aaaaaaa would change nothing" in v.text and not v.can_run
 
 
 def test_parse_commits_with_files_counts_numstat_entries():
@@ -258,8 +214,8 @@ def test_compare_marks_equivalent_commits(setup):
         assert sorted(f.path for f in comparison.changes.files) == ["a.txt", "b.txt", "notes.txt"]
         assert comparison.pairs == ((oids["Add a"], copied),)
 
-        preview = await repo.cherry_pick_preview([oids["Add a"]])
-        assert preview.empty_commit == oids["Add a"] and preview.conflict_commit is None
+        preview = await repo.copy_preview(oids["Add a"], "main")  # M38: the commit window's dry run
+        assert preview.empty and not preview.conflicts
 
     run(scenario())
 
@@ -452,12 +408,11 @@ def test_compare_unrelated_histories(setup):
     run(scenario())
 
 
-def test_cherry_pick_preview_chains_and_changes_nothing(setup):
-    """Acceptance check (CLAUDE.md §8): the chained dry run never modifies the
-    working tree, index or refs. "Notes y" alone conflicts (it builds on "Notes x"),
-    but after "Notes x" it applies: the dry run replays each commit on the result
-    of the previous one. The real cherry-pick then stops on the same commit with
-    the same conflicted file as predicted.
+def test_copy_preview_predicts_and_changes_nothing(setup):
+    """Acceptance check (CLAUDE.md §8): the dry run of Copy onto… (M38) never
+    modifies the working tree, index or refs. "Notes y" alone conflicts (it builds
+    on "Notes x"), "Add b" applies; the real cherry-pick then stops with the same
+    conflicted file as predicted.
     """
     oids = _topic(setup)
     (setup.alice / "untracked.txt").write_text("u\n")
@@ -465,11 +420,9 @@ def test_cherry_pick_preview_chains_and_changes_nothing(setup):
 
     async def scenario():
         repo = await open_repo(setup.alice)
-        clean = await repo.cherry_pick_preview([oids["Notes x"], oids["Notes y"], oids["Add b"]])
-        assert clean.conflict_commit is None and clean.empty_commit is None
-
-        alone = await repo.cherry_pick_preview([oids["Add a"], oids["Notes y"], oids["Add b"]])
-        assert alone.conflict_commit == oids["Notes y"]
+        clean = await repo.copy_preview(oids["Add b"], "main")
+        assert not clean.conflicts and not clean.empty and clean.on_current
+        alone = await repo.copy_preview(oids["Notes y"], "main")
         assert alone.conflicts == ("notes.txt",)
         return alone
 
@@ -478,27 +431,25 @@ def test_cherry_pick_preview_chains_and_changes_nothing(setup):
 
     async def real():
         repo = await open_repo(setup.alice)
-        assert await repo.cherry_pick([oids["Add a"], oids["Notes y"], oids["Add b"]], True) is False
+        assert await repo.cherry_pick([oids["Notes y"]], True) is False
         state = await repo.refresh()
         assert state.operation is Operation.CHERRY_PICK
         assert tuple(c.path for c in state.status.changes if c.is_conflicted) == predicted.conflicts
         progress = await repo.cherry_pick_progress()
-        assert progress.current.oid == predicted.conflict_commit
-        assert progress.remaining == 1  # "Add b" is still waiting
+        assert progress.current.oid == oids["Notes y"]
 
     run(real())
 
 
-def test_cherry_pick_applies_oldest_first(setup):
-    """Ticking "Add b" before "Add a" still applies "Add a" first; with "Record
+def test_cherry_pick_applies_in_the_order_given(setup):
+    """Repo.cherry_pick applies the commits in the order given (a cherry-pick
+    stopped in a terminal goes on with Continue the same way); with "Record
     origin" each message names the commit it was copied from (-x)."""
     oids = _topic(setup)
 
     async def scenario():
         repo = await open_repo(setup.alice)
-        comparison = await repo.compare("topic")
-        order = pick_order(comparison.source_commits, {oids["Add b"], oids["Add a"]})
-        assert order == [oids["Add a"], oids["Add b"]]
+        order = [oids["Add a"], oids["Add b"]]
         assert await repo.cherry_pick(order, record_origin=True) is True
         state = await repo.refresh()
         assert state.operation is Operation.NONE
@@ -559,10 +510,8 @@ def test_cherry_pick_refuses_bad_commits(setup):
     async def scenario():
         repo = await open_repo(setup.alice)
         with pytest.raises(ValueError):
-            await repo.cherry_pick_preview([merge])
+            await repo.copy_preview(merge, "main")
         with pytest.raises(ValueError):
             await repo.cherry_pick([merge[:7]], True)
-        with pytest.raises(ValueError):
-            await repo.cherry_pick_preview([])
 
     run(scenario())

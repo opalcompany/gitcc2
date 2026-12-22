@@ -59,7 +59,7 @@ from gitcc.widgets.wrap_box import WrapBox
 # A summary pill's look by its tone (icon always; only warnings and errors are
 # colored: a dry run's result is never success green, CLAUDE.md §4.6).
 TONE_CSS = {Tone.OK: (), Tone.INFO: ("dim-label",), Tone.WARNING: ("warning",), Tone.ERROR: ("error",)}
-COLUMNS = ("Commits", "Push")
+COLUMNS = ("Commits",)  # the Push column went (owner, 2026-12-22): the Push page counts
 CELL_CHARS = 30  # a table cell's text wraps beyond this (its natural width), so no column takes the room
 
 CHOICES_WIDTH = 380
@@ -360,8 +360,8 @@ class MergeWindow(Adw.Window):
             name.append(Gtk.Label(label=row.role, xalign=0, css_classes=["caption", "dim-label"]))
             grid.attach(name, 0, index, 1, 1)
 
-            # The columns share the room alike (owner, 2026-12-16: Commits took
-            # it all): each expands, each text wraps at its own width.
+            # One column since the Push one went (owner, 2026-12-22): its text
+            # still wraps at CELL_CHARS, the room went to the drawing above.
             commits = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=layout.INNER, hexpand=True,
                               valign=Gtk.Align.START)
             text = Gtk.Label(label=row.commits, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
@@ -382,10 +382,6 @@ class MergeWindow(Adw.Window):
                 commits.append(Gtk.Label(label=row.note, xalign=0, wrap=True, max_width_chars=CELL_CHARS,
                                          css_classes=["caption", "dim-label"]))
             grid.attach(commits, 1, index, 1, 1)
-
-            push = Gtk.Label(label=row.push, xalign=0, wrap=True, max_width_chars=CELL_CHARS, hexpand=True,
-                             valign=Gtk.Align.START, css_classes=[] if row.push.startswith("↑") else ["dim-label"])
-            grid.attach(push, 2, index, 1, 1)
         return grid
 
     def _set_tone(self, danger: bool, warned: bool) -> None:

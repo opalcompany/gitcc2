@@ -96,10 +96,6 @@ class BranchRow:
     def refs(self) -> tuple[str, ...]:
         return tuple(t.ref for t in (self.local, self.remote) if t is not None)
 
-    @property
-    def has_upstream(self) -> bool:
-        return self.local is not None and bool(self.local.upstream)
-
     def idle(self, now: float, idle_days: int) -> bool:
         """No commit on either side for more than `idle_days` days."""
         return now - self.newest.date > idle_days * SECONDS_PER_DAY
@@ -173,12 +169,24 @@ def protected_refs(tips: Iterable[Tip], remote: str | None, protected: Iterable[
     return result
 
 
-def measures(default: str | None, stands_for: dict[str, str]) -> tuple[str, ...]:
+def measures(tips: Iterable[Tip], remote: str | None, default: str | None,
+             protected: Iterable[str]) -> tuple[str, ...]:
     """What every row is measured against, one column each (owner, 2026-12-19: "for
-    every protected branch"): the default branch first, then each protected branch
-    that exists (its ref from protected_refs), never twice."""
+    every protected branch"; 2026-12-22: the remote branches too): the default
+    branch first, then the default's and each protected branch's every side that
+    exists, on the remote first, then the local one (`origin/main`, `main`), never
+    twice."""
+    refs = {t.ref for t in tips}
+    prefix = f"refs/remotes/{remote}/" if remote else None
+    names = []
+    if default:
+        names.append(default.removeprefix(prefix) if prefix and default.startswith(prefix) else short(default))
+    names += [name for name in protected if name not in names]
     result = [default] if default else []
-    result += [ref for ref in stands_for.values() if ref not in result]
+    for name in names:
+        for ref in ([f"{prefix}{name}"] if prefix else []) + [f"refs/heads/{name}"]:
+            if ref in refs and ref not in result:
+                result.append(ref)
     return tuple(result)
 
 

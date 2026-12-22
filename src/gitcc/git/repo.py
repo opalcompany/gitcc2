@@ -13,7 +13,7 @@ import os
 import re
 import tempfile
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -24,8 +24,12 @@ from gitcc import config, datadir
 
 from . import modules, overview, parsers
 from .branches import (
+    COPY_FORMAT,
     FULL_ID,
+    author_env,
     cherry_pick_args,
+    copy_message,
+    parse_copy_source,
     delete_args,
     delete_refused,
     new_branch_args,
@@ -54,10 +58,11 @@ from .models import (
     BranchComparison,
     Category,
     ChangeSet,
-    CherryPickPreview,
     CherryPickProgress,
     CommitInfo,
+    CommitsBetween,
     CompareCommit,
+    CopyPreview,
     DeletePlan,
     FileContent,
     IGNORED_SHARED,
@@ -94,6 +99,8 @@ from .trust import (
 from .urls import blocked_message, blocked_protocol
 
 A = Category.ACTION
+# Repo.git(author=): the only variables a command may get on top of gitcc's own.
+AUTHOR_KEYS = frozenset({"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE"})
 
 # Diff pane limits for untracked files (a folder can contain thousands of them).
 MAX_UNTRACKED_DIFFS = 50
@@ -345,10 +352,14 @@ class Repo(GObject.Object):
         return (self.programs_trusted and self.enabled_hooks is not None
                 and self.enabled_hooks == self.programs.hooks_fingerprint)
 
-    async def git(self, *args: str, category: Category = Category.QUERY, check: bool = True, **options):
+    async def git(self, *args: str, category: Category = Category.QUERY, check: bool = True,
+                  author: Mapping[str, str] | None = None, **options):
         """`options` go to GitRunner.run (e.g. literal_pathspecs). An action is
         refused while the repository's untrusted configuration has settings gitcc
-        cannot turn off, or could not be read (trust.action_block_message)."""
+        cannot turn off, or could not be read (trust.action_block_message).
+        `author`: only GIT_AUTHOR_NAME / _EMAIL / _DATE, for a commit-tree that keeps
+        a copied commit's author (M38, as `git cherry-pick` does); added to the
+        neutralizing environment, never replacing any of it."""
         self._refuse_moved()
         hidden =("-c", "core.fsmonitor=false") if self._fsmonitor_off else ()
         # Through the environment, not `-c` (see trust.py): a key may contain '='.
@@ -361,6 +372,10 @@ class Repo(GObject.Object):
             env = neutralizing_env(self.programs)  # hooks off too
         elif not self.hooks_enabled:
             env = hooks_off_env()  # also Git LFS's network
+        if author:
+            if set(author) - AUTHOR_KEYS:
+                raise ValueError(f"Not an author setting: {', '.join(sorted(set(author) - AUTHOR_KEYS))}")
+            env = {**author, **(env or {})}  # the neutral values always win
         return await self.runner.run(list(args), cwd=self.root, category=category, check=check,
                                      hidden_config=hidden, extra_env=env, **options)
 
@@ -1280,8 +1295,9 @@ class Repo(GObject.Object):
     async def branch_overview(self) -> overview.Overview:
         """The Repository page's table (M35, owner 2026-12-19): every local branch
         and every branch of the selected remote, paired (overview.pair_rows); each
-        row's newest side against the default branch and every protected branch
-        that exists (overview.measures; owner 2026-12-19), the local side against its
+        row's newest side against the default branch and every protected branch,
+        each side that exists, remote and local (overview.measures; owner 2026-12-19
+        and 2026-12-22), the local side against its
         upstream (on any remote), and the protected branches that hold it. Queries
         only; distances read at most DISTANCE_JOBS at a time."""
         state = self.state or await self.refresh()
@@ -1301,7 +1317,7 @@ class Repo(GObject.Object):
             result = await self.git("for-each-ref", "--format=%(refname)", f"--merged={ref}", *scopes)
             merged[name] = set(result.text.split("\n")) - {""}
         oid_of = {t.ref: t.oid for t in tips}
-        measures = overview.measures(default, stands_for)
+        measures = overview.measures(tips, remote, default, protected)
         jobs = asyncio.Semaphore(DISTANCE_JOBS)
 
         async def counted(row: overview.BranchRow) -> overview.BranchRow:
@@ -2493,42 +2509,6 @@ class Repo(GObject.Object):
                 waiting.append(oid)
         return waiting
 
-    async def cherry_pick_preview(self, oids: list[str]) -> CherryPickPreview:
-        """Dry run of `git cherry-pick <oids>` (oldest first) on HEAD.
-
-        Each commit is replayed with `merge-tree --merge-base=<its parent> <tip>
-        <commit>`. For the next one, <tip> becomes a temporary commit with the
-        resulting tree (`commit-tree`): unreachable objects only, no ref, index or
-        working tree change (git gc removes them). Stops at the first commit that
-        conflicts, or that would change nothing (git would stop there too).
-        """
-        if not oids:
-            raise ValueError("No commits selected.")
-        parents = await self._single_parents(oids)
-        await self._recheck()  # merge-tree runs merge drivers
-        tip = await self._head_oid()
-        tree = (await self.git("rev-parse", "--verify", "HEAD^{tree}")).text.strip()
-        for i, oid in enumerate(oids):
-            result = await self.git(
-                "merge-tree", "--write-tree", "--name-only", "--messages", "-z",
-                f"--merge-base={parents[oid]}", tip, oid, check=False,
-            )
-            if result.returncode == 1:
-                return CherryPickPreview(tuple(oids), conflict_commit=oid,
-                                         conflicts=parsers.parse_merge_tree_conflicts(result.stdout))
-            if result.returncode != 0:
-                raise GitError(result)
-            new_tree = parsers.parse_merge_tree_oid(result.stdout)
-            if new_tree == tree:
-                return CherryPickPreview(tuple(oids), empty_commit=oid)
-            tree = new_tree
-            if i < len(oids) - 1:
-                # --no-gpg-sign: commit.gpgSign must not ask for a passphrase for a
-                # temporary object.
-                commit = await self.git("commit-tree", "--no-gpg-sign", tree, "-p", tip, "-m", "tmp")
-                tip = commit.text.strip()
-        return CherryPickPreview(tuple(oids))
-
     async def cherry_pick(self, oids: list[str], record_origin: bool) -> bool:
         """`git cherry-pick [-x] <oids>` (oldest first). True: all applied. False:
         stopped with conflicts, which the user resolves (then Continue or Abort).
@@ -2542,6 +2522,172 @@ class Repo(GObject.Object):
             return result.returncode == 0 or await self._stopped_with_conflicts(result)
         finally:
             self.request_refresh()
+
+    # -- M38: the commit window (copy one commit, compare with a branch or a commit) ----
+
+    async def copy_preview(self, oid: str, onto: str) -> CopyPreview:
+        """Dry run of copying the commit `oid` onto the local branch `onto` (M38,
+        approved 2026-12-22): `merge-tree --merge-base=<its parent> <onto> <oid>`,
+        what a cherry-pick would do; nothing but unreachable objects written. Merge and root commits are refused (ValueError), as for
+        cherry-pick."""
+        parents = await self._single_parents([oid])
+        ref = await self._target_ref(onto)
+        state = self.state or await self.refresh()
+        onto_oid = await self._commit_of(ref)
+        files_r = await self.git("diff-tree", "-r", "-z", "--name-only", "--no-renames", *NO_EXTERNAL,
+                                 parents[oid], oid, "--")
+        files = tuple(parsers.split_nul(files_r.stdout))
+        on_current = state.head.head == onto
+        contained = await self.git("merge-base", "--is-ancestor", oid, onto_oid, check=False)
+        if contained.returncode == 0:
+            return CopyPreview(oid, onto, onto_oid, on_current, files, already=True)
+        if contained.returncode != 1:
+            raise GitError(contained)
+        await self._recheck()  # merge-tree runs merge drivers
+        result = await self.git("merge-tree", "--write-tree", "--name-only", "--messages", "-z",
+                                f"--merge-base={parents[oid]}", onto_oid, oid, check=False)
+        if result.returncode == 1:
+            return CopyPreview(oid, onto, onto_oid, on_current, files,
+                               conflicts=parsers.parse_merge_tree_conflicts(result.stdout))
+        if result.returncode != 0:
+            raise GitError(result)
+        tree = (await self.git("rev-parse", "--verify", f"{onto_oid}^{{tree}}")).text.strip()
+        return CopyPreview(oid, onto, onto_oid, on_current, files,
+                           empty=parsers.parse_merge_tree_oid(result.stdout) == tree)
+
+    async def copy_commit(self, oid: str, onto: str, onto_oid: str) -> str | None:
+        """Copy the commit `oid` onto the local branch `onto` as one new commit, its
+        message ending "(cherry picked from commit <id>)" (M38). Refused, with
+        nothing changed, when `onto` is no longer at `onto_oid` (the commit the dry
+        run saw), already has the commit, an operation is in progress or the
+        identity is not set.
+
+        - `onto` is the branch you are on: `git cherry-pick -x` (cherry_pick: files
+          Git does not track where it writes are refused first). None: it stopped
+          on conflicts, resolved as for any cherry-pick.
+        - another local branch: without switching (M32's way): `merge-tree` clean,
+          `commit-tree` keeping the commit's author and date (GIT_AUTHOR_* for that
+          one command), `update-ref <onto> <new> <onto_oid>` (git refuses if it
+          moved). Refused when it would conflict (switch to it to resolve) or
+          change nothing, or when `onto` is open in another worktree.
+
+        Returns the new commit's id."""
+        self._check_oid(onto_oid)
+        parents = await self._single_parents([oid])
+        ref = await self._target_ref(onto)
+        state = await self.refresh()
+        if state.operation is not Operation.NONE:
+            raise ValueError(f"Nothing was copied: a {state.operation.value} is in progress. Finish or abort it "
+                             "first.")
+        if not state.identity.complete:
+            raise ValueError("Nothing was copied: set your name and email first (the copy names who made it).")
+        if await self._commit_of(ref) != onto_oid:
+            raise ValueError(f"Nothing was copied: {onto} changed since the dry run (a commit or a switch, for "
+                             "example in a terminal). Check, then copy again.")
+        contained = await self.git("merge-base", "--is-ancestor", oid, onto_oid, check=False)
+        if contained.returncode == 0:
+            raise ValueError(f"Nothing was copied: {onto} already has this commit.")
+        if contained.returncode != 1:
+            raise GitError(contained)
+        if state.head.head == onto:
+            if not await self.cherry_pick([oid], record_origin=True):
+                return None
+            return await self._head_oid()
+        if ref in await self._checked_out_branches():
+            raise ValueError(f"Nothing was copied: {onto} is open in another worktree (git worktree list), whose "
+                             "files would stay behind. Copy it there.")
+        await self._recheck()  # merge-tree runs merge drivers; commit-tree may sign
+        tree_r = await self.git("merge-tree", "--write-tree", "--name-only", "--messages", "-z",
+                                f"--merge-base={parents[oid]}", onto_oid, oid, check=False)
+        if tree_r.returncode == 1:
+            conflicts = parsers.parse_merge_tree_conflicts(tree_r.stdout)
+            raise ValueError(f"Nothing was copied: conflicts expected in {', '.join(conflicts)}. Switch to {onto} "
+                             "from the bar at the top to copy it there and resolve them.")
+        if tree_r.returncode != 0:
+            raise GitError(tree_r)
+        tree = parsers.parse_merge_tree_oid(tree_r.stdout)
+        if tree == (await self.git("rev-parse", "--verify", f"{onto_oid}^{{tree}}")).text.strip():
+            raise ValueError(f"Nothing was copied: {onto} already has the same change.")
+        source = await self.git("log", "-1", "-z", "--date=raw", f"--format={COPY_FORMAT}", oid, "--")
+        name, email, date, message = parse_copy_source(source.stdout)
+        with _private_tmp("gitcc-commit-", copy_message(message, oid).encode("utf-8")) as tmp:
+            new = (await self.git("commit-tree", "-p", onto_oid, "-F", tmp, tree, category=A,
+                                  author=author_env(name, email, date))).text.strip()
+        self._check_oid(new)
+        try:
+            await self.git("update-ref", "-m", f"gitcc: copy {oid[:7]} onto {onto}", "--end-of-options", ref,
+                           new, onto_oid, category=A)
+        finally:
+            self.request_refresh()
+        return new
+
+    async def resolve_commit(self, text: str) -> tuple[str, str]:
+        """M38 Compare with…: what the user typed or chose, as (full id, words): a
+        local branch ("develop"), a remote branch ("origin/main"), always by its full
+        ref name (§3: never a tag of that name), or a commit id (4 to 64 hex
+        characters; never revision syntax such as HEAD~2, a range or a:path). A
+        branch wins over an id that looks the same ("cafe")."""
+        text = text.strip()
+        try:
+            await self._validate_branch(text)
+            ref = await self._source_ref(text)
+        except ValueError as exc:
+            if "are both called" in str(exc):  # a local and a remote branch: said, never guessed
+                raise
+            ref = None
+        except GitError:
+            ref = None
+        if ref is not None:
+            return await self._commit_of(ref), text
+        if re.fullmatch(r"[0-9a-f]{4,64}", text):
+            found = await self.git("rev-parse", "-q", "--verify", "--end-of-options", f"{text}^{{commit}}",
+                                   check=False)
+            if found.returncode == 0:
+                oid = found.text.strip()
+                self._check_oid(oid)
+                return oid, f"commit {oid[:7]}"
+        raise ValueError(f"No branch and no commit called {text!r} here.")
+
+    async def find_commits(self, text: str, limit: int = 50) -> tuple[LogEntry, ...]:
+        """M38: the commits whose message contains `text` (any case, as written: no
+        pattern), on the local branches and the remote branches here, newest first;
+        a commit id typed is found too, first."""
+        text = text.strip()
+        if not text:
+            return ()
+        found: list[LogEntry] = []
+        if re.fullmatch(r"[0-9a-f]{4,64}", text):
+            one = await self.git("log", "-1", "-z", f"--format={parsers.LOG_FORMAT}", "--end-of-options",
+                                 f"{text}^{{commit}}", "--", check=False)
+            if one.returncode == 0:
+                found += parsers.parse_log(one.stdout)
+        result = await self.git("log", "-z", f"--format={parsers.LOG_FORMAT}", "-i", "--fixed-strings",
+                                f"--grep={text}", f"-n{limit}", "--branches", "--remotes", "--")
+        seen = {e.oid for e in found}
+        found += [e for e in parsers.parse_log(result.stdout) if e.oid not in seen]
+        return tuple(found[:limit])
+
+    async def branches_containing(self, oid: str) -> tuple[str, ...]:
+        """M38, the commit window's title: the full ref names of the local and remote
+        branches that hold the commit `oid` (as of the last fetch for the remote
+        ones)."""
+        self._check_oid(oid)
+        result = await self.git("for-each-ref", "--format=%(refname)", f"--contains={oid}",
+                                "refs/heads", "refs/remotes")
+        return tuple(ref for ref in result.text.splitlines() if ref and not ref.endswith("/HEAD"))
+
+    async def compare_commits(self, here: str, there: str, limit: int = MAX_OUTGOING) -> CommitsBetween:
+        """M38 Compare with…: the commits `here` has that `there` has not, and the
+        other way round (full ids), newest first, at most `limit` each. (Not
+        `commits_between`: that name is the pipelines' restore point, M37.)"""
+        for oid in (here, there):
+            self._check_oid(oid)
+        mine, theirs = await asyncio.gather(
+            self.git("log", "-z", f"--format={parsers.LOG_FORMAT}", f"-n{limit + 1}", f"{there}..{here}", "--"),
+            self.git("log", "-z", f"--format={parsers.LOG_FORMAT}", f"-n{limit + 1}", f"{here}..{there}", "--"))
+        only_here, only_there = parsers.parse_log(mine.stdout), parsers.parse_log(theirs.stdout)
+        return CommitsBetween(tuple(only_here[:limit]), tuple(only_there[:limit]),
+                              len(only_here) > limit or len(only_there) > limit)
 
     async def continue_cherry_pick(self) -> bool:
         """Commit the resolved commit and go on with the next ones. No editor is

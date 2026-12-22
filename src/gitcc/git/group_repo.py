@@ -24,14 +24,11 @@ from pathlib import Path
 
 from gi.repository import GObject
 
-from .branches import cherry_pick_blocked
 from .discard import DiscardPlan
 from .group_branches import (
     GroupComparison,
     GroupMergePreview,
-    GroupPickPreview,
     group_merge_verdict,
-    group_pick_verdict,
     remote_deletion,
     switch_problems,
 )
@@ -618,82 +615,8 @@ class GroupRepo(GObject.Object):
                 not_back.append(f"{m.label} could not go back ({explain(exc)})")
         raise GroupUndoneError("merge", project, reason, undone, not_back)
 
-    # -- explorer step B2: cherry-pick in every project ---------------------------------
-
-    async def cherry_pick_preview(self, orders: Mapping[str, Sequence[str]]) -> GroupPickPreview:
-        """The chained dry run of each project's commits (`orders`: project → full
-        ids, oldest first), read-only: nothing is written but unreachable objects."""
-        previews, problems = [], []
-        for label, oids in orders.items():
-            try:
-                previews.append((label, await self.member(label).cherry_pick_preview(list(oids))))
-            except (GitError, ValueError) as exc:
-                problems.append((label, explain(exc)))
-        return GroupPickPreview(tuple((label, tuple(oids)) for label, oids in orders.items()),
-                                tuple(previews), tuple(problems))
-
-    async def cherry_pick(self, orders: Mapping[str, Sequence[str]],
-                          shorts: Mapping[str, str]) -> list[tuple[str, int]]:
-        """Copy each project's commits onto the group's branch there (always `-x`), all
-        or nothing (owner, 2026-12-07, like the group merge): every project checked
-        and dry-run again first (on the group's branch, nothing in the way, no
-        conflict anywhere); then project by project; if one fails, that one is put
-        back (its cherry-pick aborted, else `reset --merge`) and so is every project
-        done so far (`reset --merge`, never --hard), and GroupUndoneError says so.
-        Returns how many commits each project got."""
-        for m in self.members:
-            await m.repo.refresh()
-        elsewhere = [f"{label} is on {state.head.head or 'a detached HEAD'}" for label in orders
-                     if (state := self.member(label).state) is not None and state.head.head != self.branch]
-        if elsewhere:  # never into another branch than the one shown
-            raise ValueError(f"Nothing was copied: not every project is on {self.branch} ("
-                             + "; ".join(elsewhere) + "). Switch the group first.")
-        blocked = {label: reason for label in orders
-                   if (reason := cherry_pick_blocked(self.member(label).state)) is not None}
-        verdict_now = group_pick_verdict(await self.cherry_pick_preview(orders), shorts, blocked)
-        if not verdict_now.can_run:
-            raise ValueError(f"Nothing was copied: {verdict_now.reason}")
-        # Files on disk Git does not track where the commits write (an ignored .env):
-        # every project checked before the first one runs (Repo.refuse_untracked_in_the_way).
-        for label in verdict_now.projects:
-            try:
-                await self.member(label).refuse_untracked_in_the_way(list(orders[label]))
-            except ValueError as exc:
-                raise ValueError(f"{label}: {exc}") from exc
-        steps: list[tuple[Member, str]] = []
-        copied = []
-        try:
-            for label in verdict_now.projects:
-                m = self._member_obj(label)
-                oids = list(orders[label])
-                before = (await m.repo.head_commit())[0]
-                try:
-                    applied, reason = await m.repo.cherry_pick(oids, True), "the cherry-pick stopped with conflicts"
-                except (GitError, ValueError) as exc:
-                    applied, reason = False, explain(exc)
-                if not applied:
-                    await self._back_out_pick(m, before, steps)
-                    await self._undo(steps, "cherry-pick", label, reason)
-                steps.append((m, before))
-                copied.append((label, len(oids)))
-        finally:
-            self.request_refresh()
-        return copied
-
-    @staticmethod
-    async def _back_out_pick(m: Member, before: str, steps: list[tuple[Member, str]]) -> None:
-        """The project where a cherry-pick failed: abort it if it stopped halfway
-        (back to `before`); if it is still elsewhere (the abort failed, or git stopped
-        after some commits without a cherry-pick in progress), it joins `steps`, so
-        `reset --merge` brings it back with the others."""
-        state = await m.repo.refresh()
-        if state.operation is Operation.CHERRY_PICK:
-            try:
-                await m.repo.abort_cherry_pick()
-            except (GitError, ValueError):
-                pass  # reset --merge below
-        if (await m.repo.head_commit())[0] != before:
-            steps.append((m, before))
+    # (The group cherry-pick of explorer step B2 went with M38: a commit is copied in
+    # its own project only, owner 2026-12-22.)
 
     async def overwrite_plans(self, source: str) -> tuple[list[tuple[str, OverwritePlan]], list[str]]:
         """Overwrite every project's branch with `source` (the group's remote branch),

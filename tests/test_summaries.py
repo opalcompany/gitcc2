@@ -170,18 +170,21 @@ def test_delete_branch_dialogs_are_wide():
         assert "wide=True" in method_body(name), name
 
 
-def test_delete_a_branch_is_not_in_the_current_branch_header():
+def test_delete_a_branch_lives_on_the_repository_page():
     """Delete a branch… sat as a ⋮ in the current branch's panel header, which read
-    as "delete the current branch" (owner, 2026-12-09; gitcc never deletes it). It is
-    now a button of its own in the row under the panels, in both Branches views, and
-    the right panel's header holds no delete menu."""
+    as "delete the current branch" (owner, 2026-12-09; gitcc never deletes it), then
+    under the Branches panels. Since 2026-12-22 (owner) deleting is the Repository
+    page's: its "Delete a branch… ▾" and each row's ⋮, one repository and group
+    mode; neither Branches view offers it any more (no button, no ⋮ on the source)."""
     root = Path(summaries.__file__).parent
     for name in ("branches_page.py", "group_branches_view.py"):
         source = (root / name).read_text(encoding="utf-8")
-        assert "options.append(self._delete_menu)" in source, name
-        assert "self._right.add_header_widget(self._delete_menu" not in source, name
-        assert "_right_menu" not in source, name
-        assert 'append_submenu("Delete branch"' not in source, name
+        for gone in ("_delete_menu", "_source_menu", "win.delete-branch", "_right_menu", "delete_menu"):
+            assert gone not in source, (name, gone)
+    page = (root / "repository_page.py").read_text(encoding="utf-8")
+    assert "fresh.append(self._delete_menu)" in page
+    assert page.count('"win.delete-branch"') == 2  # each row's ⋮, one repository and group mode
+    assert "words.deletable_names(ov.rows," in page and "words.deletable_names(rows," in page
 
 
 def test_group_delete_rows_summarize_and_flag_what_matters():
@@ -245,10 +248,10 @@ def test_security_confirmations_use_the_helpers():
 
 
 def test_group_undone_says_what_went_back():
-    """After a group action that failed in one project (merge, overwrite, the group
-    cherry-pick of explorer step B3), the main window and the explorer say the same
-    thing: nothing changed and which projects went back; uncommitted changes lost
-    where they were listed; or the projects that could not go back, to be checked."""
+    """After a group action that failed in one project (merge, overwrite, branch
+    creation or deletion; any action's name), the window says it the same way:
+    nothing changed and which projects went back; uncommitted changes lost where
+    they were listed; or the projects that could not go back, to be checked."""
     from gitcc.git.group_repo import GroupUndoneError
     clean = GroupUndoneError("cherry-pick", "api", "an untracked file would be overwritten.", ["app"], [])
     heading, body, items = summaries.group_undone(clean)
@@ -296,18 +299,15 @@ def test_type_pills_come_from_one_module_also_on_the_commit_page():
     assert "fill_type_pills(self._staged_types, staged, self._staged_tree" in commit
 
 
-def test_dry_run_lines_and_project_chips_come_from_one_module():
-    """Every dry run (merge, group merge, Pick commits, group cherry-pick) is shown by
+def test_dry_run_lines_come_from_one_module():
+    """Every dry run (merge, group merge, the commit window's Copy onto…) is shown by
     widgets/dry_run_line.py, so only its icon carries a color and the wording is the
-    same everywhere; the project chips of group mode come from widgets/project_chips.py
-    (explorer step B reuses both; owner 2026-12-07: extract, never copy)."""
+    same everywhere (owner 2026-12-07: extract, never copy)."""
     src = Path(summaries.__file__).parents[1]
     for path in dict.fromkeys([*window_files(), *(src / "widgets").glob("*.py")]):
         text = path.read_text(encoding="utf-8")
         if path.name != "dry_run_line.py":
             assert "dry run failed:" not in text and "badge.value" not in text, path.name
-        if path.name != "project_chips.py":
-            assert '"Projects:"' not in text, path.name
 
 
 def test_repeated_dialog_lines_have_one_wording():
@@ -521,15 +521,6 @@ def test_group_branch_is_chosen_in_the_context_band():
     assert 'self._group_bar.connect("switch-requested", self._on_group_switch_requested)' in window_source()
     body = method_body("_group_dropdowns_back")
     assert "self._branches_page.update_group()" in body and "self._update_context_band()" in body
-
-
-def test_project_chips_wrap():
-    """The project chips (explorer) wrap onto more lines: in one row a large group
-    asked the window for thousands of pixels and the window went wild (owner,
-    2026-12-08: "AdwToastOverlay exceeds GitccMainWindow width")."""
-    text = (Path(summaries.__file__).parent / "project_chips.py").read_text(encoding="utf-8")
-    assert "self._flow = WrapBox(" in text and "self._flow.append(button)" in text
-    assert "self.append(button)" not in text
 
 
 def test_group_push_cards_in_a_grid_urls_whole():

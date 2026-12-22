@@ -439,18 +439,28 @@ class FileContent:
 
 
 @dataclass(frozen=True)
-class CherryPickPreview:
-    """Chained dry run of a cherry-pick (CLAUDE.md §4.6). Only unreachable objects
-    were written; working tree, index and refs are untouched.
+class CopyPreview:
+    """M38: dry run of copying one commit onto a local branch (Repo.copy_preview).
+    Only unreachable objects were written; nothing else changed."""
 
-    The simulation stops at the first commit that conflicts (`conflict_commit`,
-    with the files in `conflicts`) or that would change nothing (`empty_commit`).
-    """
+    oid: str  # the commit copied, full id
+    onto: str  # the local branch
+    onto_oid: str  # its commit when read (the copy is refused if it moved)
+    on_current: bool  # onto is the branch you are on: a real cherry-pick
+    files: tuple[str, ...]  # what the commit changes
+    already: bool = False  # onto has the commit itself
+    empty: bool = False  # onto has the same change already: nothing would change
+    conflicts: tuple[str, ...] = ()  # files that would conflict
 
-    commits: tuple[str, ...]  # full ids, oldest first, in the order they are applied
-    conflict_commit: str | None = None
-    conflicts: tuple[str, ...] = ()
-    empty_commit: str | None = None
+
+@dataclass(frozen=True)
+class CommitsBetween:
+    """M38 Compare with…: the commits one side has and the other has not (newest
+    first, at most `limit` each; `truncated` when there were more)."""
+
+    only_here: tuple[LogEntry, ...]
+    only_there: tuple[LogEntry, ...]
+    truncated: bool = False
 
 
 @dataclass(frozen=True)

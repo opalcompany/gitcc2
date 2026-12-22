@@ -286,6 +286,31 @@ def current_at(blocks: Sequence[Block], index: int, current: str) -> str:
     return current
 
 
+def started_on(p: Pipeline, current: str) -> str:
+    """The branch you were on when the run started (its restore point's; for a run
+    of an older gitcc, its first step's), else `current`: where the steps' branches
+    are counted from (L4, review 2026-12-22: the comic strip colored a done step's
+    chips by the branch you are on now, not by the one you were on then)."""
+    run = p.run
+    if run is not None and run.start is not None and run.start.on:
+        return run.start.on
+    if run is not None and run.done and run.done[0].on:
+        return run.done[0].on
+    return current
+
+
+def branch_at(p: Pipeline, index: int, current: str) -> str:
+    """The branch you are on at step `index`: a step done says it (Noted.on); from
+    the next step on the steps still to run are counted from `current` (the real
+    one: the steps done changed the repository); a draft from `current`."""
+    done = p.run.done if p.run is not None else ()
+    if index < len(done) and done[index].on:
+        return done[index].on
+    if p.run is None:
+        return current_at(p.blocks, index, current)
+    return current_at(p.blocks[len(done):], index - len(done), current)
+
+
 # -- what the steps do to the branches: service steps, suggestions ------------------
 
 def _changes(block: Block, current: str) -> str | None:

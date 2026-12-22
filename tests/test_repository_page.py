@@ -54,16 +54,77 @@ def test_vs_columns_say_which_way_the_commits_count():
     same = BranchRow(local("copy"), None, vs=(Distance(0, 0),))
     assert words.measure_cell(same, 0, MAIN).text == "same"
     assert words.measure_cell(same, 0, MAIN).tone == "distance-merged"
-    assert words.measure_title(MAIN) == "vs main" and words.measure_title("refs/heads/develop") == "vs develop"
+    # Both sides are columns since 2026-12-22: the title tells them apart.
+    assert words.measure_title(MAIN) == "vs origin/main" and words.measure_title("refs/heads/main") == "vs main"
 
 
-def test_measures_are_the_default_then_every_protected_branch():
-    """The columns (owner, 2026-12-19): the default branch first, then each
-    protected branch that exists, never the same branch twice."""
-    assert overview.measures(MAIN, {"main": MAIN, "develop": DEVELOP}) == (MAIN, DEVELOP)
-    assert overview.measures(None, {"develop": DEVELOP}) == (DEVELOP,)
-    assert overview.measures(None, {}) == ()
+def test_measures_are_the_default_then_every_protected_branch_on_both_sides():
+    """The columns (owner, 2026-12-19; 2026-12-22: the remote branches too): the
+    default branch first, then the default's and each protected branch's every side
+    that exists, on the remote first then local, never the same branch twice; a
+    name that exists nowhere gives no column."""
+    tips = [remote("main"), local("main"), remote("develop"), local("feature"), remote("trunk"), local("trunk")]
+    protected = ("main", "master", "develop")
+    assert overview.measures(tips, "origin", MAIN, protected) == (MAIN, "refs/heads/main", DEVELOP)
+    trunk = "refs/remotes/origin/trunk"  # a default that is not protected brings its local side too
+    assert overview.measures(tips, "origin", trunk, protected) == (
+        trunk, "refs/heads/trunk", MAIN, "refs/heads/main", DEVELOP)
+    assert overview.measures([local("main"), local("develop")], None, "refs/heads/main", protected) == (
+        "refs/heads/main", "refs/heads/develop")
+    assert overview.measures([local("feature")], "origin", None, protected) == ()
     assert BranchRow(local("x"), None, vs=(Distance(1, 0),)).vs_default == Distance(1, 0)
+
+
+def test_counts_are_pills_in_two_colored_parts():
+    """Owner, 2026-12-22: the ↑↓ pills "more expressive": ↑ in the ahead color and
+    ↓ in the behind one, each colored only when it counts (a zero is plain, never a
+    colored 0), "= same" / "= in step" green; the numbers always written, the
+    tooltip in words (never color alone). "vs" cells use [colors.distance],
+    Upstream [colors.sync]."""
+    row = BranchRow(local("feature"), None, vs=(Distance(4, 0),), vs_upstream=None)
+    assert words.measure_cell(row, 0, MAIN).segments == (("↑4", "distance-ahead"), ("↓0", None))
+    both = BranchRow(local("f", "refs/remotes/origin/f"), remote("f"), vs=(Distance(0, 2),),
+                     vs_upstream=Distance(1, 3))
+    assert words.measure_cell(both, 0, MAIN).segments == (("↑0", None), ("↓2", "distance-behind"))
+    assert words.upstream_cell(both).segments == (("↑1", "sync-ahead"), ("↓3", "sync-behind"))
+    same = BranchRow(local("copy"), None, vs=(Distance(0, 0),))
+    assert words.measure_cell(same, 0, MAIN).segments == (("= same", "distance-merged"),)
+    step = BranchRow(local("d", "refs/remotes/origin/d"), remote("d"), vs_upstream=Distance(0, 0))
+    assert words.upstream_cell(step).segments == (("= in step", "distance-merged"),)
+    assert words.measure_cell(BranchRow(local("x"), None), 0, MAIN).segments == ()  # "–" stays plain
+
+
+def test_two_colored_parts_keep_the_text_readable():
+    """The parts are stronger than a row's tint, so the theme's text must still keep
+    4.5:1 on each default color, light and dark; every part has its CSS rule, the
+    zero part only dimmed."""
+    from gitcc.widgets.branch_css import (MIN_CONTRAST, SEGMENT_ALPHA, SEGMENT_TONES, segment_css_class,
+                                          theme_text_contrast)
+
+    cfg = config.current()
+    for dark in (False, True):
+        css = branch_css(cfg, dark=dark)
+        for palette, tones in SEGMENT_TONES.items():
+            for tone in tones:
+                color = cfg.color(f"{palette}.{tone}", dark)
+                assert theme_text_contrast(color, SEGMENT_ALPHA[dark], dark) >= MIN_CONTRAST, (palette, tone, dark)
+                assert f".gitcc-segment.{segment_css_class(palette, tone)} {{" in css
+        assert ".gitcc-segment.gitcc-segment-zero { opacity: 0.55; }" in css
+    page = (SRC / "widgets" / "repository_page.py").read_text(encoding="utf-8")
+    assert "part.add_css_class(_segment_class(tone) if tone else SEGMENT_ZERO)" in page
+
+
+def test_delete_a_branch_button_lists_what_can_go():
+    """The Repository page's "Delete a branch… ▾" (owner, 2026-12-22: moved from
+    the Branches page): every local branch of every row, filtered or not, never the
+    current one (the group's in group mode), never a protected one, never a
+    remote-only row; win.delete-branch still asks with its own rules."""
+    rows = (BranchRow(local("feature"), remote("feature")), BranchRow(local("develop"), None, current=True),
+            BranchRow(local("main"), remote("main")), BranchRow(None, remote("release")),
+            BranchRow(local("alpha"), None))
+    assert words.deletable_names(rows, ("main", "develop")) == ("alpha", "feature")
+    group = _group()
+    assert words.deletable_names(group, ("main",), group=True) == ("spike",)
 
 
 def test_upstream_cell_tells_every_case_apart():
@@ -89,18 +150,16 @@ def test_distance_pills_get_the_delete_branch_colors():
     assert all(f".gitcc-pill.gitcc-distance-{tone}" in css for tone in ("merged", "behind", "ahead"))
 
 
-def test_explore_takes_a_branch_that_can_be_compared():
-    """Explore… opens the row's branch against the current one; the current branch
-    is the other side already, so its row gives its remote side (or nothing), and
-    Delete is never offered on it nor on a remote-only row."""
+def test_open_last_commit_takes_the_rows_branch():
+    """Open last commit… (M38, was Explore…) opens the newest commit of the row's
+    local branch, also the current one, else of its remote side; Delete is never
+    offered on the current branch nor on a remote-only row."""
     plain = BranchRow(local("feature"), remote("feature"))
-    assert words.explore_source(plain) == "feature" and words.deletable(plain) == "feature"
+    assert words.tip_source(plain) == "feature" and words.deletable(plain) == "feature"
     current = BranchRow(local("develop"), remote("develop"), current=True)
-    assert words.explore_source(current) == "origin/develop" and words.deletable(current) is None
-    alone = BranchRow(local("spike"), None, current=True)
-    assert words.explore_source(alone) is None
+    assert words.tip_source(current) == "develop" and words.deletable(current) is None
     only_remote = BranchRow(None, remote("release"))
-    assert words.explore_source(only_remote) == "origin/release" and words.deletable(only_remote) is None
+    assert words.tip_source(only_remote) == "origin/release" and words.deletable(only_remote) is None
 
 
 def test_idle_rows_say_how_long():
@@ -139,9 +198,10 @@ def test_page_is_after_branches_and_wired():
     """Workspace · Push · Branches · Pipelines · Repository · Init (owner, 2026-12-19;
     Pipelines after Branches, M37, 2026-12-21); the page
     is hidden without a repository like the others, follows every refresh; a click
-    on a row does nothing (owner, 2026-12-19), Explore… uses the explorer of the
-    Branches page without leaving the page; the table is a Gtk.ColumnView, so the
-    titles line up with their cells (owner, 2026-12-19)."""
+    on a row does nothing (owner, 2026-12-19), Open last commit… opens the commit
+    window without leaving the page, compared with the default branch (M38); the
+    table is a Gtk.ColumnView, so the titles line up with their cells (owner,
+    2026-12-19)."""
     window = (SRC / "window.py").read_text(encoding="utf-8")
     order = re.findall(r'add_titled_with_icon\(\s*self\._\w+, "(\w+)"', window)
     assert order == ["workspace", "push", "branches", "pipelines", "repository", "init"]
@@ -150,9 +210,11 @@ def test_page_is_after_branches_and_wired():
     assert "self._page_branches, self._page_pipelines,\n                     self._page_repository" in lifecycle
     assert lifecycle.count("self._repository_page.set_repo(") == 2
     branches = (SRC / "win" / "branches.py").read_text(encoding="utf-8")
-    explore = branches.split("def _on_repository_explore")[1].split("\n    def ")[0]
-    assert "self._branches_page.show_merge(source)" in explore and "set_visible_child_name" not in explore
+    tip = branches.split("async def _open_tip")[1].split("\n    def ")[0]
+    assert "CommitWindow(self, repo, commit, compare or None)" in tip and "set_visible_child_name" not in tip
     page = (SRC / "widgets" / "repository_page.py").read_text(encoding="utf-8")
+    assert 'self.emit("commit-requested", name, self._compare_name())' in page
+    assert "short(self._measures[0]) if self._measures else" in page
     assert "Gtk.ColumnView(" in page and "row-activated" not in page and "single_click_activate" not in page
     assert "branch-requested" not in window + page
 

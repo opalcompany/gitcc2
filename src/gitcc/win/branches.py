@@ -1,5 +1,5 @@
 """The Branches page's actions (CLAUDE.md §4.6, §4.15): switch, new branch, delete
-branch, merge, overwrite with the remote branch, the explorer, continue / abort, each
+branch, merge, overwrite with the remote branch, the commit window (M38), continue / abort, each
 for one repository and for a linked group (all or nothing). Moved verbatim from
 window.py (refactoring R4)."""
 
@@ -11,13 +11,14 @@ from gitcc.git import group_branches
 from gitcc.git.branches import delete_args
 from gitcc.git.group_repo import GroupRepo, GroupSwitchError, GroupUndoneError
 from gitcc.git.merge import Strategy
-from gitcc.git.models import Operation
+from gitcc.git.models import LogEntry, Operation
 from gitcc.git.push_plan import delete_remote_args, new_destinations
 from gitcc.git.repo import Repo
 from gitcc.git.repo_set import AlignAction
-from gitcc.git.runner import display_command
-from gitcc.widgets import dialogs, summaries
-from gitcc.widgets.explorer_window import ExplorerWindow
+from gitcc.git.runner import GitError, display_command, explain
+from gitcc.widgets import background, dialogs, summaries
+from gitcc.widgets.commit_window import CommitWindow
+from gitcc.widgets.merge_choice import Choice
 from gitcc.widgets.group_switch_dialog import ask_group_switch
 from gitcc.widgets.merge_steps import StepView
 from gitcc.widgets.merge_window import MergeWindow
@@ -26,7 +27,7 @@ from gitcc.widgets.new_branch_dialog import NewBranchDialog
 
 class BranchesMixin:
     """Uses: repo, settings, toast, group_branch_changed, _run, _group, _stack,
-    _branches_page, _projects_shown, _update_context_band, _merge_window."""
+    _branches_page, _projects_shown, _update_context_band, _merge_window, _pull_branch."""
 
     # -- switch and new branch ----------------------------------------------------------
 
@@ -301,7 +302,7 @@ class BranchesMixin:
 
     def _open_merge_window(self) -> bool:
         """"Merge…" on the Branches page, or a pull that cannot fast-forward (M31,
-        approved 2026-12-16): the one window with the four ways, each drawn before
+        approved 2026-12-16): the one window with the five ways, each drawn before
         anything happens. It is the merge's summary (what comes from where, files by
         type, conflicts and a protected branch as warnings: then Cancel is the
         default) and runs nothing; a way chosen comes back to _on_merge_chosen. The
@@ -361,7 +362,13 @@ class BranchesMixin:
             self.toast("Group mode changed meanwhile: nothing was done. Open Merge… again.")
             return
         self._branches_page.begin_action()
-        if facts.on is not None and group is None:
+        if option.choice is Choice.PULL:  # one repository, the branch you are on (merge_choice)
+            if group is not None or facts.on is not None or facts.pull_from is None:
+                self._branches_page.set_busy(False)
+                self.toast("Nothing was pulled: Pull works on the branch you are on, in one repository.")
+                return
+            self._run(lambda: self._pull_from_window(*facts.pull_from, facts.source))
+        elif facts.on is not None and group is None:
             self._run(lambda: self._merge_into(facts, option.strategy, message))
         elif facts.on is not None:
             self._run(lambda: self._group_merge_into(group, facts, option.strategy, message))
@@ -376,6 +383,16 @@ class BranchesMixin:
         else:
             shown = (facts.target_oid, facts.comparison.tip) if facts.comparison and facts.target_oid else None
             self._run(lambda: self._merge(facts.source, option.strategy, facts.current, message, shown))
+
+    async def _pull_from_window(self, remote: str, branch: str, name: str) -> None:
+        """The "Merge…" window's Pull way (owner, 2026-12-22): the header's Pull for
+        this remote branch (SyncMixin._pull_branch: fetch, then fast-forward only;
+        diverged after the fetch → nothing merged, the window again)."""
+        try:
+            if self.repo is not None:
+                await self._pull_branch(remote, branch, name)
+        finally:
+            self._branches_page.set_busy(False)
 
     async def _merge(self, source: str, strategy: Strategy, branch: str | None, message: str = "",
                      shown: tuple[str, str] | None = None) -> bool:
@@ -572,44 +589,37 @@ class BranchesMixin:
         heading, body, items = summaries.group_undone(exc)
         dialogs.inform(self, heading, body, dialogs.item_list(items, monospace=False) if items else None)
 
-    # -- explorer -----------------------------------------------------------------------
+    # -- the commit window (M38) ----------------------------------------------------------
 
-    def _on_explore_requested(self, _page, side: str, oid: str) -> None:
-        """The explorer window (M24): modal over this window, on the page's two
-        branches, the clicked commit open on its side. The right half is the page's
-        destination (M32), also when it is not the current branch (`on`)."""
-        repo, target = self.repo, self._branches_page.explore_source()
-        state = repo.state if repo else None
-        destination = self._branches_page.destination
-        if repo is None or state is None or target is None or destination is None:
+    def _on_commit_requested(self, _page, commit: LogEntry, other: str, project: str) -> None:
+        """A commit of the Branches page's lists: the commit window (M38), modal over
+        this window, Compare with… starting from the other panel's branch. Group
+        mode: in the commit's project only (owner, 2026-12-22), also for Copy onto…."""
+        if project:
+            repo = self._group.member(project) if self._group is not None else None
+        else:
+            repo = self.repo
+        if repo is None or repo.state is None:
             return
-        source, kind = target
-        ExplorerWindow(self, repo, source, destination, kind, side or None, oid or None,
-                       on=state.head.head or "a detached HEAD").present()
+        CommitWindow(self, repo, commit, other or None, project or None).present()
 
-    def _on_repository_explore(self, _page, source: str) -> None:
-        """Explore… on a row of the Repository page (M35): the explorer (modal) on
-        that branch and the current one. The Branches page holds the explorer's two
-        branches, so it gets that branch as its left side; the window stays on the
-        Repository page (owner, 2026-12-19: no jump to Branches)."""
-        if self.repo is None or not source:
-            return
-        self._branches_page.show_merge(source)
-        target = self._branches_page.explore_source()
-        if target is not None and target[0] == source:
-            self._on_explore_requested(self._branches_page, "", "")
+    def _on_repository_commit(self, _page, branch: str, compare: str) -> None:
+        """Open last commit… on a row of the Repository page (M38; was Explore…):
+        the branch's newest commit in the commit window, compared with the default
+        branch; the window stays on the Repository page."""
+        if self.repo is not None and branch:
+            background.start(self._open_tip(self.repo, branch, compare))
 
-    def _on_group_explore_requested(self, _page, side: str, project: str, oid: str) -> None:
-        """The explorer in group mode (step B): every project's commits, each commit
-        in its project; the clicked commit open on its side. Its project chips start
-        as the window's project filter (the sidebar is behind the modal window)."""
-        group, target = self._group, self._branches_page.group_explore_source()
-        destination = self._branches_page.group_destination
-        if group is None or target is None or not group.branch or destination is None:
+    async def _open_tip(self, repo: Repo, branch: str, compare: str) -> None:
+        """Queries only (a full ref name, never a short one: Repo.resolve_commit)."""
+        try:
+            oid, _words = await repo.resolve_commit(branch)
+            info = await repo.commit_info(oid)
+        except (GitError, ValueError) as exc:
+            self.toast(f"Cannot open the last commit of {branch}: {explain(exc)}")
             return
-        source, kind = target
-        ExplorerWindow(self, group, source, destination, kind, side or None, oid or None, project or None,
-                       shown=self._projects_shown, on=group.branch).present()
+        commit = LogEntry(info.oid, info.short, info.message.split("\n", 1)[0], info.author, info.timestamp)
+        CommitWindow(self, repo, commit, compare or None).present()
 
     # -- operation in progress ----------------------------------------------------------
 

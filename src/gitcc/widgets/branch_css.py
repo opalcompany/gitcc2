@@ -61,7 +61,6 @@ _BASE_CSS = """\
 .gitcc-pill-button.gitcc-pill-active > .gitcc-pill { box-shadow: inset 0 0 0 2px @accent_color; }
 .gitcc-file-lit { background-color: alpha(@accent_bg_color, 0.25); border-radius: 6px; }
 .gitcc-section row.gitcc-shared { background-color: @view_bg_color; }
-.gitcc-section row.gitcc-highlight { background-color: alpha(@accent_bg_color, 0.25); }
 .gitcc-section row.gitcc-tab-end { padding-right: 0; }
 .gitcc-section row.gitcc-tab-start { padding-left: 0; }
 .gitcc-section row.gitcc-day-change { box-shadow: inset 0 1px alpha(currentColor, 0.35); }
@@ -241,6 +240,41 @@ def _distance_rules(config: Config, dark: bool) -> list[str]:
     return rules + [f".gitcc-pill.{distance_css_class(tone)} {{ background-color: "
                     f"{_rgba(config.color(f'distance.{tone}', dark), SYNC_ALPHA[dark])}; }}\n"
                     for tone in DISTANCES]
+
+
+# The Repository page's ↑↓ pills (owner, 2026-12-22: "more expressive"): one pill
+# in parts, ↑ in the ahead color and ↓ in the behind one ([colors.distance] for the
+# "vs" columns, [colors.sync] for Upstream), each stronger than a row's tint and
+# bold when it counts, plain and dim at zero; "= same" / "= in step" green. The
+# numbers stay written (never color alone); the theme's text keeps 4.5:1 on them.
+SEGMENTED = "gitcc-segmented"
+SEGMENT = "gitcc-segment"
+SEGMENT_ZERO = "gitcc-segment-zero"
+SEGMENT_ALPHA = {False: 0.40, True: 0.38}  # dark: white text keeps 4.5:1 on the green
+SEGMENT_TONES = {"distance": DISTANCES, "sync": ("ahead", "behind")}
+
+
+def segment_css_class(palette: str, tone: str) -> str:
+    """("distance", "ahead") -> the CSS class of that part of a segmented pill."""
+    return f"gitcc-segment-{palette}-{tone}"
+
+
+def _segment_rules(config: Config, dark: bool) -> list[str]:
+    rules = [
+        f".gitcc-pill.{SEGMENTED} {{ padding: 0; background-color: transparent; "
+        "box-shadow: inset 0 0 0 1px alpha(currentColor, 0.15); }\n",
+        f".{SEGMENT} {{ padding: 2px 8px; }}\n",
+        f".{SEGMENT}:first-child {{ border-radius: 9999px 0 0 9999px; }}\n",
+        f".{SEGMENT}:last-child {{ border-radius: 0 9999px 9999px 0; }}\n",
+        f".{SEGMENT}:only-child {{ border-radius: 9999px; }}\n",
+        f".{SEGMENT}.{SEGMENT_ZERO} {{ opacity: 0.55; }}\n",
+    ]
+    for palette, tones in SEGMENT_TONES.items():
+        for tone in tones:
+            color = _rgba(config.color(f"{palette}.{tone}", dark), SEGMENT_ALPHA[dark])
+            rules.append(f".{SEGMENT}.{segment_css_class(palette, tone)} {{ background-color: {color}; "
+                         "font-weight: bold; }\n")
+    return rules
 
 
 # The diff pane (owner, 2026-12-08): alpha of [colors.diff] behind a removed or
@@ -428,6 +462,7 @@ def branch_css(config: Config, dark: bool) -> str:
     rules += [f".gitcc-author-{i} {{ color: {author_color(config, dark, i)}; }}\n" for i in range(AUTHOR_COLORS)]
     rules += _sync_rules(config, dark)
     rules += _distance_rules(config, dark)
+    rules += _segment_rules(config, dark)
     rules += zoom_rules()  # panel zoom (owner, 2026-12-19; widgets/zoom.py)
     rules += _board_rules(config, dark, tint)
     if tint:
