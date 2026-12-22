@@ -155,7 +155,7 @@ def test_data_loss_confirmations_use_the_helpers():
     test_merge_choice): Cancel is its default whenever anything is warned about."""
     for name in ("_on_discard_requested", "_on_stage_ignored_requested",
                  "_confirm_overwrite", "_confirm_group_overwrite",
-                 "_confirm_delete_branch", "_confirm_group_delete"):
+                 "_show_delete_dialog", "_confirm_group_delete"):
         body = method_body(name)
         assert "Adw.AlertDialog(" not in body, name
         assert "dialogs.confirm(" in body or "dialogs.choose(" in body, name
@@ -166,7 +166,7 @@ def test_delete_branch_dialogs_are_wide():
     """The Delete branch… confirmations (one repository and group) list commits,
     push URLs and commands: in the narrow default dialog the owner could read too
     little to decide (2026-12-09), so they ask dialogs.choose for the wide layout."""
-    for name in ("_confirm_delete_branch", "_confirm_group_delete"):
+    for name in ("_show_delete_dialog", "_confirm_group_delete"):
         assert "wide=True" in method_body(name), name
 
 
@@ -232,7 +232,7 @@ def test_security_confirmations_use_the_helpers():
     import re
     method = method_body
     for name in ("_confirm_worktree_elsewhere", "_review_programs", "_review_hooks", "_review_https",
-                 "_stage_folders", "_on_push_requested", "_check_destinations",
+                 "_stage_folders", "_request_push", "_check_destinations",
                  "_on_group_push_requested", "_check_group_destinations"):
         body = method(name)
         assert "Adw.AlertDialog(" not in body, name
@@ -625,8 +625,9 @@ def test_shortcuts_are_one_list():
     pages keep the switcher's order."""
     accels = shortcuts.accelerators()
     assert accels["win.page::workspace"] == ["<Alt>1"] and accels["win.pull"] == ["<Primary><Shift>l"]
-    # Commit and Files joined as Workspace (M27); the Repository page on Alt+4 (M35).
-    assert accels["win.page::repository"] == ["<Alt>4"] and accels["win.page::init"] == ["<Alt>5"]
+    # Commit and Files joined as Workspace (M27); Pipelines after Branches (M37).
+    assert accels["win.page::pipelines"] == ["<Alt>4"] and accels["win.page::repository"] == ["<Alt>5"]
+    assert accels["win.page::init"] == ["<Alt>6"]
     assert accels["win.shortcuts"] == ["<Primary>question"]
     every = [a for s in shortcuts.SHORTCUTS for a in s.accels]
     assert len(every) == len(set(every))

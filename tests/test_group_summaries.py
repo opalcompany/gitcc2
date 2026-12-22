@@ -1,13 +1,13 @@
 """The group gaps (owner, 2026-12-16: "align the functions for groups too"; §4.15:
 a linked group behaves like one repository): the summary before the group commit
 (with the sensitive files check on every staged file), the group push in the order
-and form of a single push, and "Then switch" / "Then merge back" in group mode.
-No display needed: the texts are pure (widgets/confirm_text.py); the window's
+and form of a single push. ("Then switch" / "Then merge back" went with the
+merge window's ticks, M37 S6.) No display needed: the texts are pure (widgets/confirm_text.py); the window's
 wiring is read from its source."""
 
 from __future__ import annotations
 
-from conftest import SRC, method_body
+from conftest import method_body
 from gitcc.git.models import FileChange
 from gitcc.widgets.confirm_text import ProjectOut, group_commit_summary, group_push_summary
 from test_confirm_summary import PATTERNS, _plan, staged, with_changes
@@ -62,17 +62,15 @@ def test_group_commit_summary_warns_of_the_identity_it_writes():
 
 
 def test_group_commit_goes_through_the_summary():
-    """The group commit (Commit button and "Then commit") shows the summary first;
-    the commit runs only from its action, with the projects the summary warned
-    about as already confirmed; any other one (changed meanwhile) or a retry is
-    asked again."""
+    """The group commit shows the summary first; the commit runs only from its
+    action, with the projects the summary warned about as already confirmed; any
+    other one (changed meanwhile) or a retry is asked again."""
     confirm = method_body("_confirm_commit")
-    assert "background.start(self._summarize_group_commit(self._group, message, then, fresh, step))" in confirm
+    assert "background.start(self._summarize_group_commit(self._group, message))" in confirm
     assert "self._run(lambda: self._commit(" not in confirm  # no commit without the summary
     body = method_body("_summarize_group_commit")
     assert "group_commit_summary(state, group.labels, message, config.current().sensitive_patterns()," in body
-    assert "self._group_commit(group, message, confirmed=mismatched), then=then" in body
-    assert "on_cancel=skipped, step=step" in body
+    assert "self._group_commit(group, message, confirmed=mismatched)" in body
     commit = method_body("_group_commit")
     assert "if set(mismatched) - set(confirmed) and not await self._confirm_group_identity(" in commit
 
@@ -131,38 +129,3 @@ def test_group_push_checks_secrets_then_new_urls_then_the_summary():
     assert "on_cancel=lambda: self._group_push_page.set_busy(False)" in summary
 
 
-def test_group_mode_switches_after_a_merge_like_one_repository():
-    """"Then switch" in group mode: every project read again, the group still on the
-    branch the window saw and nothing uncommitted anywhere, the destination a branch
-    of every project; then the group switch (all or nothing), whose result decides
-    whether the next step runs."""
-    after = method_body("_switch_after_merge")
-    assert "return await self._group_switch_after_merge(self._group, facts)" in after
-    group = method_body("_group_switch_after_merge")
-    assert "await group.refresh()" in group and "group_branches.uncommitted(members)" in group
-    assert "if group.branch != facts.on or dirty:" in group
-    assert "return await self._group_switch(group, facts.current)" in group
-    switch = method_body("_group_switch")
-    assert "            return False\n" in switch and "\n        return True\n" in switch
-
-
-def test_group_mode_merges_back_through_the_group_window():
-    """"Then merge back" in group mode: the group's Branches view gets the pair
-    (destination first, then the source) and the group's Merge… window opens as a
-    step, like for one repository."""
-    bring = method_body("_bring_back")
-    assert "if self.repo is None and self._group is None:" in bring
-    page = (SRC / "widgets" / "branches_page.py").read_text(encoding="utf-8")
-    show = page[page.index("def show_merge("):page.index("def set_busy(")]
-    assert "self._group_view.show_merge(source, destination)" in show
-    view = (SRC / "widgets" / "group_branches_view.py").read_text(encoding="utf-8")
-    group_show = view[view.index("def show_merge("):view.index("def update(")]
-    assert group_show.index("self._choose_destination(destination)") < group_show.index("self._source.set_selected(")
-
-
-def test_group_ticks_are_no_longer_grey_for_group_mode():
-    """The two "In group mode: …" reasons are gone from merge_choice: the group does
-    what one repository does."""
-    choice = (SRC / "widgets" / "merge_choice.py").read_text(encoding="utf-8")
-    assert "In group mode: switch the group" not in choice
-    assert "In group mode: on the Branches page" not in choice

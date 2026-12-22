@@ -98,13 +98,11 @@ class RunMixin:
         Details for git's whole message (instead of 5 seconds of its first line)."""
         self.toast(title, "Details", on_click=lambda: self._show_error(title, explanation, git_message), timeout=8)
 
-    def _run(self, work, kind: ActionKind = ActionKind.ACTION, then: Callable[[], None] | None = None) -> None:
+    def _run(self, work, kind: ActionKind = ActionKind.ACTION) -> None:
         """Run a coroutine from a signal handler; report its errors.
 
         `work` is a coroutine, or a function returning one: then a lock error
-        offers "Retry", which runs it again. `then`: called after the action ended,
-        only if it returned a true value (M33: the merge window's "Then…" ticks).
-        One action at a time (owner,
+        offers "Retry", which runs it again. One action at a time (owner,
         2026-12-09; widgets/action_gate.py): while one runs, another is refused
         with a toast (never queued: it could act on a state the user has not
         seen); ticks (`STAGING`) run one after the other.
@@ -125,7 +123,7 @@ class RunMixin:
         self._gate.start(kind)
         self._busy_changed()
         task = background.start(self._whole_action(work() if retry else work, kind))  # held until done
-        task.add_done_callback(lambda t: self._task_done(t, retry, kind, then))
+        task.add_done_callback(lambda t: self._task_done(t, retry, kind))
 
     def _waiting_pages(self) -> tuple:
         """(name, busy, release) of the pages that turn themselves busy on a click and
@@ -226,19 +224,13 @@ class RunMixin:
         elif shown and not self._gate.busy:
             self._strip.arrive()
 
-    def _task_done(self, task: asyncio.Future, retry=None, kind: ActionKind = ActionKind.ACTION,
-                   then: Callable[[], None] | None = None) -> None:
+    def _task_done(self, task: asyncio.Future, retry=None, kind: ActionKind = ActionKind.ACTION) -> None:
         failed = task.cancelled() or task.exception() is not None
         self._end_action(kind, failed)
         if task.cancelled():
             return
         exc = task.exception()
         if exc is None:
-            # M33: what was ticked to follow ("Then open the Push page", "Then
-            # delete <source>…"), only when the action says it fully succeeded,
-            # once the gate is free (a dialog of its own may start another action).
-            if then is not None and task.result():
-                then()
             return
         if isinstance(exc, GitError):
             title = summaries.failure_title(exc.result.argv)

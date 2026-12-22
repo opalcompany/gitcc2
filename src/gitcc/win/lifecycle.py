@@ -19,8 +19,8 @@ from gitcc.widgets import dialogs, summaries
 class LifecycleMixin:
     """Uses: repo, runner, settings, toast, _run, _groups, _groups_ui, _history,
     _global_history, _console, _stack, _init_page, _workspace_page,
-    _push_page, _branches_page, _repository_page, _page_workspace, _page_push, _page_branches,
-    _page_repository,
+    _push_page, _branches_page, _repository_page, _pipelines_page, _page_workspace, _page_push,
+    _page_branches, _page_pipelines, _page_repository,
     _fetch_button, _open_alone, _apply_saved_trust, _drop_group, _on_state_changed,
     _close_sidebar_overlay, _choose_folder, _update_recent_menu,
     _update_repo_indicator, _update_repo_title_text, _update_bars, _toast_error."""
@@ -67,6 +67,7 @@ class LifecycleMixin:
         self._push_page.set_repo(repo)
         self._branches_page.set_repo(repo)
         self._repository_page.set_repo(repo)
+        self._pipelines_page.set_repo(repo)
         self._init_page.set_context(self.runner, repo.root)
         self.settings.add_recent(repo.root)
         self._groups.remember(repo.root)
@@ -141,7 +142,8 @@ class LifecycleMixin:
 
     def _show_repository(self, repo: Repo | None) -> None:
         has_repo = repo is not None
-        for page in (self._page_workspace, self._page_push, self._page_branches, self._page_repository):
+        for page in (self._page_workspace, self._page_push, self._page_branches, self._page_pipelines,
+                     self._page_repository):
             page.set_visible(has_repo)
         self._fetch_button.set_sensitive(has_repo)
         self._update_repo_indicator()
@@ -171,6 +173,7 @@ class LifecycleMixin:
         self._push_page.set_repo(None)
         self._branches_page.set_repo(None)
         self._repository_page.set_repo(None)
+        self._pipelines_page.set_repo(None)
         self._init_page.set_context(self.runner, None)
         self._history = self._global_history
         self._console.load_history(self._history.load())

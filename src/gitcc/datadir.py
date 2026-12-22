@@ -18,7 +18,9 @@ files (commit messages, lists of files to stage) in `tmp/`, deleted right after 
 
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -27,6 +29,8 @@ POINTER = "data-folder.txt"
 # The files gitcc keeps here; copied when the user moves to another folder.
 FILES = ("config.toml", "settings.json", "history.jsonl", "history.1.jsonl")
 HISTORY_FOLDER = "history"  # one file per repository (git/history.py), copied too
+PIPELINES_FOLDER = "pipelines"  # one file per repository (git/pipeline_store.py, M37), copied too
+FOLDERS = (HISTORY_FOLDER, PIPELINES_FOLDER)
 TEMP_FOLDER = "tmp"
 
 _PACKAGE = Path(__file__).resolve().parent  # src/gitcc
@@ -70,6 +74,18 @@ def folder() -> Path:
 def path(name: str) -> Path:
     """A file in the folder in use (created at start by main, see ensure())."""
     return folder() / name
+
+
+def repository_file(folder_name: str, git_common_dir: Path, suffix: str) -> Path:
+    """`<data>/<folder_name>/<repository name>-<key><suffix>`: one file per
+    repository (command history, pipelines). The key is a hash of the repository's
+    Git directory, so two repositories with the same name differ; the name only
+    helps the user find the file."""
+    common = Path(os.path.abspath(git_common_dir))
+    key = hashlib.sha256(os.fsencode(str(common))).hexdigest()[:12]
+    owner = common.parent if common.name == ".git" else common
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", owner.name)[:40] or "repository"
+    return path(folder_name) / f"{name}-{key}{suffix}"
 
 
 def temp_folder() -> Path:
@@ -116,13 +132,14 @@ def choose(target: Path | None) -> list[str]:
             shutil.copy2(source, dest)
             private_file(dest)
             copied.append(name)
-    source, dest = folder() / HISTORY_FOLDER, new / HISTORY_FOLDER
-    if source.is_dir() and not dest.exists() and source != dest:
-        shutil.copytree(source, dest, symlinks=False)
-        os.chmod(dest, 0o700)
-        for file in dest.iterdir():
-            private_file(file)
-        copied.append(HISTORY_FOLDER)
+    for name in FOLDERS:
+        source, dest = folder() / name, new / name
+        if source.is_dir() and not dest.exists() and source != dest:
+            shutil.copytree(source, dest, symlinks=False)
+            os.chmod(dest, 0o700)
+            for file in dest.iterdir():
+                private_file(file)
+            copied.append(name)
     ensure(default)
     pointer = default / POINTER
     if new == default:

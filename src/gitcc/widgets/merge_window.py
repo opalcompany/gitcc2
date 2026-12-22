@@ -10,9 +10,9 @@ user chooses by the result and sees it before anything happens.
     │ ○ Throw away … (overwrite)│
     └──────────────────────────┘
     In practice  [12 files: 7 .py …] [✓ No conflicts] [⚠ develop is protected]
-                      Commits                  Push                  Afterwards
-      [origin/develop] unchanged               —                     —
-      [develop]        +3 commits, +1 merge    ↑ 4 to origin/develop ☐ Then open the Push page
+                      Commits                  Push
+      [origin/develop] unchanged               —
+      [develop]        +3 commits, +1 merge    ↑ 4 to origin/develop
                        [message ✎]
       why, in a sentence · every conflict · each project (group mode)
     ▸ Command   ▸ Every commit
@@ -20,10 +20,12 @@ user chooses by the result and sees it before anything happens.
 
 M33 (approved 2026-12-16): the summary pills and a table, one row per branch.
 Modal over the main window, like the explorer. The window decides nothing and
-runs nothing: "chosen" carries the Option, `message` and `then` the message and
-the ticks; the main window runs it. The texts are merge_choice's (pure, tested);
-this file only shows them. Messages typed and ticks set stay while the window
-is open (one per choice), also when the dry run brings new facts.
+runs nothing: "chosen" carries the Option, `message` the message; the main
+window runs it. One merge, nothing after it (M37 S6, owner 2026-12-22: the
+"Then…" ticks went; what follows a merge is a pipeline's step). The texts are
+merge_choice's (pure, tested); this file only shows them. Messages typed stay
+while the window is open (one per choice), also when the dry run brings new
+facts.
 """
 
 from __future__ import annotations
@@ -40,21 +42,16 @@ from gitcc.widgets.merge_choice import (
     Choice,
     MergeInput,
     Option,
-    Then,
-    Tick,
     Tone,
     after_picture,
-    new_on_top,
     now_picture,
-    offered,
     options,
     practice,
     preselect,
     summary_facts,
     table_rows,
 )
-from gitcc.widgets.merge_drawing import MergeDrawing
-from gitcc.widgets.merge_steps import StepView
+from gitcc.widgets.merge_drawing import MergePictures
 from gitcc.widgets.summaries import plural
 from gitcc.widgets.type_pills import fill_type_pills, type_pills_box
 from gitcc.widgets.wrap_box import WrapBox
@@ -62,13 +59,10 @@ from gitcc.widgets.wrap_box import WrapBox
 # A summary pill's look by its tone (icon always; only warnings and errors are
 # colored: a dry run's result is never success green, CLAUDE.md §4.6).
 TONE_CSS = {Tone.OK: (), Tone.INFO: ("dim-label",), Tone.WARNING: ("warning",), Tone.ERROR: ("error",)}
-COLUMNS = ("Commits", "Push", "Afterwards")
+COLUMNS = ("Commits", "Push")
 CELL_CHARS = 30  # a table cell's text wraps beyond this (its natural width), so no column takes the room
 
 CHOICES_WIDTH = 380
-
-
-FADE_MS = 200  # the After picture cross-fades when the choice changes (none without animations)
 
 
 def _in_projects(m: MergeInput) -> str:
@@ -91,32 +85,22 @@ class MergeWindow(Adw.Window):
         "chosen": (GObject.SignalFlags.RUN_FIRST, None, (object,)),  # the Option to run
     }
 
-    def __init__(self, main_window: Gtk.Window, m: MergeInput, step: StepView | None = None):
+    def __init__(self, main_window: Gtk.Window, m: MergeInput):
         super().__init__(modal=True, transient_for=main_window,
-                         title=step.heading if step else f"Merge {m.source} into {m.current}{_in_projects(m)}")
+                         title=f"Merge {m.source} into {m.current}{_in_projects(m)}")
         width, height = main_window.get_width(), main_window.get_height()
         self.set_default_size(max(900, int(width * 0.9)), max(600, int(height * 0.9)))
         self._input = m
-        # A later step of a merge ("Then merge back", merge_steps; owner 2026-12-16:
-        # it looked like the first window coming back): said above everything, and
-        # Cancel reads as skipping it. `_chosen`: closed by choosing a way.
-        self._step = step
-        self._chosen = False
         self._options: dict[Choice, Option] = {}
         self._choice: Choice | None = None
         self._checks: dict[Choice, Gtk.CheckButton] = {}
         self._row_choice: dict[Gtk.ListBoxRow, Choice] = {}
         self._texts: dict[Choice, tuple[Gtk.Label, Gtk.Label]] = {}
-        self._after_child = "a"
-        self._now_picture = None  # what "Now" shows (its empty rows follow "After")
         self._focused = False
-        # M33: one message field per choice (what is typed stays), the ticks set.
+        # M33: one message field per choice (what is typed stays).
         self._messages: dict[Choice, Gtk.TextView] = {}
         self._message_frames: dict[Choice, Gtk.Frame] = {}
-        self._then: dict[Then, bool] = {}
         self._needs_message = False  # the choice shown has a message field
-        # The ticks the table shows now that can be set: (button, reason, tick).
-        self._ticks: dict[Then, tuple[Gtk.CheckButton, Gtk.Label, Tick]] = {}
 
         header = Adw.HeaderBar()
         self._sentence = Sentence()
@@ -125,11 +109,6 @@ class MergeWindow(Adw.Window):
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=layout.GAP,
                        margin_start=layout.PAGE_MARGIN, margin_end=layout.PAGE_MARGIN,
                        margin_top=layout.GAP, margin_bottom=layout.GAP)
-        if step is not None:
-            said = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=layout.INNER)
-            said.append(Gtk.Label(label=step.heading, xalign=0, wrap=True, css_classes=["title-2"]))
-            said.append(dialogs.step_notes(step))
-            body.append(said)
         top = Gtk.Box(spacing=layout.PAGE_MARGIN)
         top.append(self._build_choices())
         top.append(self._build_pictures())
@@ -196,35 +175,11 @@ class MergeWindow(Adw.Window):
     def _build_pictures(self) -> Gtk.Widget:
         kind = self._input.source_kind
         # The destination's color: the current branch's, or a local branch's when
-        # merging into one you are not on (M32), whatever the ticks say.
+        # merging into one you are not on (M32).
         target = BranchKind.CURRENT if self._input.on is None else BranchKind.LOCAL
-        self._now = MergeDrawing(kind, target)
-        self._after_a, self._after_b = MergeDrawing(kind, target), MergeDrawing(kind, target)
-        self._after = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE,
-                                transition_duration=FADE_MS, hexpand=True, vhomogeneous=False,
-                                interpolate_size=True)
-        self._after.add_named(self._after_a, "a")
-        self._after.add_named(self._after_b, "b")
-        self._placeholder = Gtk.Label(label="Choose what should happen to see the result.", wrap=True,
-                                      css_classes=["dim-label"], valign=Gtk.Align.START, xalign=0)
-        self._after.add_named(self._placeholder, "none")
-        # The titles and the columns' names as high as each other's, so that the rows
-        # start at the same height and the same commits sit on the same line.
-        self._header_groups = (Gtk.SizeGroup(mode=Gtk.SizeGroupMode.VERTICAL),
-                               Gtk.SizeGroup(mode=Gtk.SizeGroupMode.VERTICAL))
-        for drawing in (self._now, self._after_a, self._after_b):
-            for group, widget in zip(self._header_groups, drawing.header):
-                group.add_widget(widget)
-        # Pointing at a commit in one picture lights it up in the other.
-        self._now.connect("hovered", lambda _d, keys: self._light(keys))
-        for drawing in (self._after_a, self._after_b):
-            drawing.connect("hovered", lambda _d, keys: self._light(keys))
-        box = Gtk.Box(spacing=layout.GAP, hexpand=True)
-        box.append(self._now)
-        box.append(Gtk.Label(label="→", valign=Gtk.Align.START, margin_top=layout.GAP,
-                             css_classes=["title-2", "dim-label"]))
-        box.append(self._after)
-        return box
+        # "Now → After", the same pair as a pipeline's merge block (M37).
+        self._pictures = MergePictures(kind, target)
+        return self._pictures
 
     def _message_field(self, choice: Choice, prefill: str) -> Gtk.Widget:
         """The message of the commit this choice makes (M33: the merge commit, or a
@@ -247,29 +202,14 @@ class MergeWindow(Adw.Window):
         return frame
 
     @property
-    def chosen(self) -> bool:
-        """Closed by choosing a way (False: cancelled, Esc, or closed; for a later
-        step of a merge, merge_steps, that step was skipped)."""
-        return self._chosen
-
-    @property
     def message(self) -> str:
         """The message of the commit the choice shown makes, stripped (a pack on the
-        branch you are on: for Workspace and "Then commit"); "" without a field."""
+        branch you are on: for Workspace); "" without a field."""
         view = self._messages.get(self._choice) if self._needs_message else None
         if view is None:
             return ""
         buffer = view.get_buffer()
         return buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False).strip()
-
-    @property
-    def then(self) -> frozenset[Then]:
-        """The "Afterwards" ticks set for the choice shown (each opens its own dialog
-        after the merge; nothing is pushed or deleted by the window)."""
-        option = self._options.get(self._choice) if self._choice else None
-        if option is None:
-            return frozenset()
-        return offered(table_rows(self._input, option), {t for t, on in self._then.items() if on})
 
     def _update_action(self) -> None:
         option = self._options.get(self._choice) if self._choice else None
@@ -285,7 +225,7 @@ class MergeWindow(Adw.Window):
                       margin_top=layout.GAP, margin_bottom=layout.GAP)
         self._reason = Gtk.Label(xalign=0, hexpand=True, wrap=True, css_classes=["dim-label"])
         bar.append(self._reason)
-        self._cancel = Gtk.Button(label=self._step.cancel if self._step else "Cancel")
+        self._cancel = Gtk.Button(label="Cancel")
         self._cancel.connect("clicked", lambda *_: self.close())
         bar.append(self._cancel)
         self._action = Gtk.Button(label="Merge")
@@ -324,8 +264,7 @@ class MergeWindow(Adw.Window):
         choice = self._choice
         if choice is None or not self._options[choice].possible:
             choice = preselect(opts)
-        self._now_picture = now_picture(m)
-        self._now.set_picture(self._now_picture)
+        self._pictures.show_now(now_picture(m))
         self._choose(choice, force=True)
         self._fill_commits()
 
@@ -339,25 +278,17 @@ class MergeWindow(Adw.Window):
         if choice is None:
             for check in self._checks.values():
                 check.set_active(False)
-            self._after.set_visible_child_name("none")
-            self._now.set_offset(0)
+            self._pictures.show_after(None)
         else:
             self._show_after()
         self._render_practice()
 
     def _show_after(self) -> None:
-        """The "After" picture of the choice shown, with the ticks that will run drawn
-        too (owner, 2026-12-16). The hidden one gets the new picture, then fades in."""
+        """The "After" picture of the choice shown. The hidden one gets the new
+        picture, then fades in."""
         if self._choice is None:
             return
-        self._after_child = "b" if self._after_child == "a" else "a"
-        target = self._after_a if self._after_child == "a" else self._after_b
-        picture = after_picture(self._input, self._choice, self.then)
-        target.set_picture(picture)
-        self._after.set_visible_child_name(self._after_child)
-        # "Now" moves down by the new commits on top of "After": the same commits on
-        # the same line (owner, 2026-12-16).
-        self._now.set_offset(new_on_top(self._now_picture, picture))
+        self._pictures.show_after(after_picture(self._input, self._choice))
 
     def _render_practice(self) -> None:
         box = self._practice
@@ -365,7 +296,6 @@ class MergeWindow(Adw.Window):
             box.remove(child)
         option = self._options.get(self._choice) if self._choice else None
         self._needs_message = False
-        self._ticks = {}
         if option is None:
             self._reason.set_label(next((o.why_not for o in self._options.values() if o.why_not), "")
                                    if not any(o.possible for o in self._options.values()) else "")
@@ -418,8 +348,7 @@ class MergeWindow(Adw.Window):
 
     def _table(self, option: Option, rows: tuple[BranchRow, ...]) -> Gtk.Widget:
         """From and to, with what happens to each (M33). A cell that does not apply
-        says "—"; a commit made here has its message field; the ticks only say what
-        opens afterwards."""
+        says "—"; a commit made here has its message field."""
         grid = Gtk.Grid(column_spacing=layout.PAGE_MARGIN, row_spacing=layout.GAP,
                         css_classes=["gitcc-merge-table"])
         for column, title in enumerate(COLUMNS, start=1):
@@ -431,7 +360,7 @@ class MergeWindow(Adw.Window):
             name.append(Gtk.Label(label=row.role, xalign=0, css_classes=["caption", "dim-label"]))
             grid.attach(name, 0, index, 1, 1)
 
-            # The three columns share the room alike (owner, 2026-12-16: Commits took
+            # The columns share the room alike (owner, 2026-12-16: Commits took
             # it all): each expands, each text wraps at its own width.
             commits = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=layout.INNER, hexpand=True,
                               valign=Gtk.Align.START)
@@ -457,57 +386,7 @@ class MergeWindow(Adw.Window):
             push = Gtk.Label(label=row.push, xalign=0, wrap=True, max_width_chars=CELL_CHARS, hexpand=True,
                              valign=Gtk.Align.START, css_classes=[] if row.push.startswith("↑") else ["dim-label"])
             grid.attach(push, 2, index, 1, 1)
-
-            if not row.ticks:
-                grid.attach(Gtk.Label(label="—", xalign=0, valign=Gtk.Align.START, hexpand=True,
-                                      css_classes=["dim-label"]), 3, index, 1, 1)
-            else:
-                cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=layout.INNER,
-                               valign=Gtk.Align.START, hexpand=True)
-                for tick in row.ticks:
-                    cell.append(self._then_tick(tick))
-                grid.attach(cell, 3, index, 1, 1)
-        self._update_needs()
         return grid
-
-    def _then_tick(self, tick: Tick) -> Gtk.Widget:
-        """What to do after the merge; grey with its reason under it when it cannot
-        be done now (owner, 2026-12-16: "the option grey, and why"); one that needs
-        another tick is grey until that one is on (_update_needs)."""
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        button = Gtk.CheckButton(child=Gtk.Label(label=tick.label, xalign=0, wrap=True,
-                                                 max_width_chars=CELL_CHARS))
-        reason = Gtk.Label(xalign=0, wrap=True, max_width_chars=CELL_CHARS, visible=False,
-                           css_classes=["caption", "dim-label"])
-        box.append(button)
-        box.append(reason)
-        if tick.why_not is not None:
-            button.set_sensitive(False)
-            button.set_tooltip_text(tick.why_not)
-            reason.set_label(tick.why_not)
-            reason.set_visible(True)
-        else:
-            button.set_active(self._then.get(tick.then, False))
-            button.connect("toggled", self._on_tick_toggled, tick.then)
-            self._ticks[tick.then] = (button, reason, tick)
-        return box
-
-    def _on_tick_toggled(self, button: Gtk.CheckButton, then: Then) -> None:
-        self._then[then] = button.get_active()
-        self._update_needs()
-        self._show_after()  # the ticks are drawn in "After"
-
-    def _update_needs(self) -> None:
-        """A tick that needs another one (delete after "Then commit", the Push page
-        after "Then switch") is grey with why until that one is on; one that excludes
-        another (merge back, delete) is grey while that one is on (Tick.blocked)."""
-        on = {then for then in self._ticks if self._then.get(then, False)}
-        for button, reason, tick in self._ticks.values():
-            why = tick.blocked(on - {tick.then})
-            button.set_sensitive(why is None)
-            button.set_tooltip_text(why)
-            reason.set_label(why or "")
-            reason.set_visible(why is not None)
 
     def _set_tone(self, danger: bool, warned: bool) -> None:
         """Red for what throws work away or stops on conflicts; with any warning,
@@ -542,15 +421,9 @@ class MergeWindow(Adw.Window):
         if check.get_active() and choice != self._choice:
             self._choose(choice)
 
-    def _light(self, keys) -> None:
-        self._now.light_up(keys)
-        for drawing in (self._after_a, self._after_b):
-            drawing.light_up(keys)
-
     def _on_action(self, *_args) -> None:
         option = self._options.get(self._choice) if self._choice else None
         if option is None or not option.possible or (self._needs_message and not self.message):
             return
-        self._chosen = True  # closed by choosing: not a skipped step
         self.emit("chosen", option)  # the main window reads self.facts and self.message
         self.close()

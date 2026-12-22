@@ -159,11 +159,17 @@ def test_commit_people_reads_the_outgoing_commits(setup):
 def test_push_goes_through_the_summary():
     """After the sensitive files and new URL dialogs (§3, still apart and first), the
     push summary is shown every time; the push runs only from its action, and Cancel
-    releases the page. The summary proceeds by default only without a warning."""
-    assert "self._summarize_push(plan, count, self._push_page.outgoing)" in method_body("_confirm_push")
+    releases the page. The summary proceeds by default only without a warning.
+    The Push page and a pipeline's Push step (M37) go through the same flow
+    (_request_push); the page's list is the one its plan was made from."""
+    asked = method_body("_on_push_requested")
+    assert "PushRequest(plan, count, page.outgoing, release=lambda: page.set_busy(False)" in asked
+    assert "self._request_push(" in asked
+    assert "self._summarize_push(req)" in method_body("_confirm_push")
     body = method_body("_summarize_push")
-    assert "show_summary(self, summary, lambda: self._run(lambda: self._push(plan, count))" in body
-    assert "on_cancel=lambda: self._push_page.set_busy(False)" in body
+    assert "go = req.go or (lambda: self._run(lambda: self._push(req)))" in body
+    assert "show_summary(self, summary, go, on_cancel=req.release)" in body
+    assert "finally:\n            req.release()" in method_body("_push")
     dialog = (SRC / "widgets" / "confirm_dialog.py").read_text(encoding="utf-8")
     assert 'default=GO if summary.proceed_by_default else "cancel"' in dialog and "dialogs.choose(" in dialog
 
@@ -201,7 +207,7 @@ def test_merge_goes_through_the_merge_window():
     assert "(facts.target_oid, facts.comparison.tip)" in chosen  # the ids shown (audit 2026-12-21, M2)
     assert "self._run(lambda: self._confirm_overwrite(facts.source))" in chosen
     opened = method_body("_open_merge_window")
-    assert ('window.connect("chosen", lambda w, option: self._on_merge_chosen(w.facts, option, w.message, w.then))'
+    assert ('window.connect("chosen", lambda w, option: self._on_merge_chosen(w.facts, option, w.message))'
             in opened)
     assert "self._merge_window is not None" in opened  # never two windows
 
@@ -231,4 +237,4 @@ def test_commit_goes_through_the_summary():
     window = (SRC / "window.py").read_text(encoding="utf-8")
     assert '"commit-requested", lambda _p, message, amend: self._confirm_commit(message, amend)' in window
     body = method_body("_summarize_commit")
-    assert "show_summary(self, summary, lambda: self._run(lambda: self._commit(message, amend), then=then)," in body
+    assert "show_summary(self, summary, lambda: self._run(lambda: self._commit(message, amend)))" in body

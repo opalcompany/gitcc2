@@ -2228,6 +2228,27 @@ class Repo(GObject.Object):
             return str(exc)
         return None
 
+    async def commits_between(self, old: str, new: str) -> tuple[tuple[LogEntry, ...], bool]:
+        """The commits of `new` that `old` does not have (both full ids), newest
+        first, capped (True: more exist): what leaves a branch moved back from
+        `new` to `old` (a pipeline's restore point, M37). Reads only."""
+        self._check_oid(old)
+        self._check_oid(new)
+        return await self._log_capped(f"{old}..{new}")
+
+    async def branch_distance(self, local: str, remote: str, branch: str) -> tuple[int, int] | None:
+        """(commits of the local branch not on `remote/branch`, commits of it not on
+        the local branch), from the remote-tracking branch as of the last fetch;
+        None when that remote branch is not there. Full refs only (CLAUDE.md §3).
+        Reads only (a pipeline's Push step, M37)."""
+        await self._validate_branch(local)
+        await self._validate_branch(branch)
+        await self._validate_remote(remote)
+        oid = await self._commit_of(remote_ref(f"{remote}/{branch}"), missing_ok=True)
+        if oid is None:
+            return None
+        return await self._ahead_behind(await self._branch_tip(local), oid)
+
     async def pull_status(self, remote: str, branch: str) -> tuple[str, int, str | None]:
         """After a fetch, what pulling `remote/branch` into the current branch means:
         ("missing", 0, None) no such remote branch; ("up to date", 0, id);

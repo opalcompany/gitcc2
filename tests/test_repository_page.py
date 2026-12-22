@@ -136,17 +136,18 @@ def test_row_label_reads_the_whole_row():
 
 
 def test_page_is_after_branches_and_wired():
-    """Workspace · Push · Branches · Repository · Init (owner, 2026-12-19); the page
+    """Workspace · Push · Branches · Pipelines · Repository · Init (owner, 2026-12-19;
+    Pipelines after Branches, M37, 2026-12-21); the page
     is hidden without a repository like the others, follows every refresh; a click
     on a row does nothing (owner, 2026-12-19), Explore… uses the explorer of the
     Branches page without leaving the page; the table is a Gtk.ColumnView, so the
     titles line up with their cells (owner, 2026-12-19)."""
     window = (SRC / "window.py").read_text(encoding="utf-8")
     order = re.findall(r'add_titled_with_icon\(\s*self\._\w+, "(\w+)"', window)
-    assert order == ["workspace", "push", "branches", "repository", "init"]
+    assert order == ["workspace", "push", "branches", "pipelines", "repository", "init"]
     assert "self._repository_page.update(state)" in window
     lifecycle = (SRC / "win" / "lifecycle.py").read_text(encoding="utf-8")
-    assert "self._page_branches, self._page_repository" in lifecycle
+    assert "self._page_branches, self._page_pipelines,\n                     self._page_repository" in lifecycle
     assert lifecycle.count("self._repository_page.set_repo(") == 2
     branches = (SRC / "win" / "branches.py").read_text(encoding="utf-8")
     explore = branches.split("def _on_repository_explore")[1].split("\n    def ")[0]
@@ -256,7 +257,7 @@ def test_switching_repository_keeps_the_page():
     (owner, 2026-12-19); from Init (nothing open, or one just created) the
     Workspace."""
     from gitcc.widgets import summaries
-    for page in ("workspace", "push", "branches", "repository"):
+    for page in ("workspace", "push", "branches", "pipelines", "repository"):
         assert summaries.page_after_open(page) == page
     assert summaries.page_after_open("init") == "workspace" and summaries.page_after_open(None) == "workspace"
     lifecycle = (SRC / "win" / "lifecycle.py").read_text(encoding="utf-8")

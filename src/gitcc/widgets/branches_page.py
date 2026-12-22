@@ -300,15 +300,14 @@ class BranchesPage(Adw.Bin):
         if self.get_mapped():
             self._load()
 
-    def show_merge(self, source: str, destination: str | None = None) -> None:
-        """`source` preselected (a pull that could not fast-forward), into the
-        current branch (M32: a destination chosen before is dropped), or into the
-        local branch `destination` (M34: merging back after a pack). Group mode:
-        the group's view (owner, 2026-12-16: the merge back in group mode)."""
+    def show_merge(self, source: str) -> None:
+        """`source` preselected (a pull that could not fast-forward, Explore… on the
+        Repository page), into the current branch (M32: a destination chosen
+        before is dropped). Group mode: the group's view."""
         if self._group is not None:
-            self._group_view.show_merge(source, destination)
+            self._group_view.show_merge(source)
             return
-        self._choose_destination(destination)
+        self._choose_destination(None)
         self._fill_current()
         self._wanted_source = source
         if source in self._sources and source != self.source:
@@ -476,15 +475,11 @@ class BranchesPage(Adw.Bin):
             preview_error=self._merge_error if fresh else None,
             blocked=blocked,
             overwrite_refused=refused,
-            # Also when merging elsewhere (only the overwrite, refused there, and the
-            # "Then switch and delete" tick read it: switching would carry them).
             dirty=sum(1 for c in state.status.changes if c.is_tracked_change),
             compare_ref=state.compare_ref,
             protected=into_protected(current, config.current()["safety.protected_branches"]),
             on=(state.head.head or "a detached HEAD") if elsewhere else None,
-            target_oid=(comparison.target_tip or None) if comparison is not None else None,
-            # M33 "Then delete <source>…" (the Delete dialog checks everything again).
-            source_protected=source in set(config.current()["safety.protected_branches"]))
+            target_oid=(comparison.target_tip or None) if comparison is not None else None)
 
     def _source_kind(self) -> BranchKind:
         return BranchKind.LOCAL if self.source in self._local_sources else BranchKind.REMOTE

@@ -44,7 +44,7 @@ def _lines(lines: tuple[Line, ...]) -> Gtk.Widget:
 def show_summary(parent: Gtk.Widget, summary: Summary, on_confirm: Callable[[], object],
                  on_cancel: Callable[[], object] | None = None,
                  step: StepView | None = None) -> Adw.AlertDialog:
-    """`step`: a later step of a merge ("Then commit"; merge_steps, dialogs.choose)."""
+    """`step`: one step of a pipeline (merge_steps.StepView, dialogs.choose)."""
     parts: list[Gtk.Widget] = []
     if summary.files:
         pills = type_pills_box()

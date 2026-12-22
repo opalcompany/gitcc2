@@ -173,7 +173,7 @@ def group_commit_summary(state: RepoState, labels: list[str], message: str, patt
 
 def push_summary(plan: PushPlan, count: int, truncated: bool, files: tuple[FileChange, ...],
                  people: tuple[tuple[str, str], ...] | None, my_email: str | None,
-                 also_on: tuple[str, ...]) -> Summary:
+                 also_on: tuple[str, ...], on: str | None = None) -> Summary:
     """Before "Push n commits" (owner, 2026-12-15): from which local branch to which
     remote branch at which push URLs (every one, CLAUDE.md §3), the files by type
     (H files included: they are sent), who the commits name. The confirmations of a
@@ -181,12 +181,16 @@ def push_summary(plan: PushPlan, count: int, truncated: bool, files: tuple[FileC
     before), not dialogs of their own. `files`: all outgoing changes as the page
     lists them; `people`: (name, email) of every author and committer
     (Repo.commit_people); `my_email`: the identity's email; `also_on`: other
-    remotes holding the same branch (upstream_text.also_on)."""
+    remotes holding the same branch (upstream_text.also_on). `on`: the branch you
+    are on, when the push is of another one (a pipeline's Push step, M37): its
+    chip in the local color, and a line saying so."""
     commits = f"more than {count} commits" if truncated else plural(count, "commit")
     target = plan.target or ""
     heading = (f"Push {commits} to {target}?" if plan.exists
                else f"Create {target} with {commits}?")
-    lines = [_chips("From", "local branch", Ref(plan.local or "", BranchKind.CURRENT)),
+    elsewhere = on is not None and on != plan.local
+    kind = BranchKind.LOCAL if elsewhere else BranchKind.CURRENT
+    lines = [_chips("From", "local branch", Ref(plan.local or "", kind)),
              _chips("To", "remote", Ref(target, BranchKind.REMOTE),
                     *(() if plan.exists else ("(a new branch there)",)))]
     urls = plan.urls or ("(no push URL configured)",)
@@ -212,6 +216,8 @@ def push_summary(plan: PushPlan, count: int, truncated: bool, files: tuple[FileC
     if plan.behind:
         warnings.append(f"{target} has {plural(plan.behind, 'commit')} you do not have: Git will refuse the "
                         "push until you pull.")
+    if elsewhere:
+        notes.append(f"{plan.local} is not the branch you are on ({on}); no file in your folder changes.")
     history = sum(1 for f in files if f.kind == "history")
     if history:
         notes.append(f"{plural(history, 'file')} marked H {'is' if history == 1 else 'are'} not in the final "

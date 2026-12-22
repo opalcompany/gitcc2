@@ -226,10 +226,10 @@ class GroupBranchesView(Gtk.Box):
         destination chosen before is dropped)."""
         self.show_merge(name)
 
-    def show_merge(self, source: str, destination: str | None = None) -> None:
-        """`source` into `destination` in every project (None: the group's branch);
-        M34 in group mode (owner, 2026-12-16): the merge back after a pack."""
-        self._choose_destination(destination)
+    def show_merge(self, source: str) -> None:
+        """`source` into the group's branch in every project (a destination chosen
+        before is dropped)."""
+        self._choose_destination(None)
         self._fill_dropdowns()
         if source in self._sources:
             self._source.set_selected(self._sources.index(source))  # loads it (_on_source_selected)
@@ -465,10 +465,7 @@ class GroupBranchesView(Gtk.Box):
             dirty=sum(1 for _l, s in members for c in s.status.changes if c.is_tracked_change),
             protected=into_protected(destination, config.current()["safety.protected_branches"]),
             group=replace(facts, ids=ids),
-            on=group.branch if elsewhere else None,
-            # M33 "Then delete <source>…": the group's branch is refused by the
-            # group-mode reason, a protected one here (as Delete a branch…).
-            source_protected=source in set(config.current()["safety.protected_branches"]))
+            on=group.branch if elsewhere else None)
 
     def _blocked(self, members) -> dict[str, str]:
         """Why no merge can start, per project. Into a destination the group is not

@@ -11,10 +11,8 @@ of older versions in `<git-common-dir>/gitcc/history.jsonl` are read once and co
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
-import re
 import stat
 from pathlib import Path
 
@@ -25,11 +23,7 @@ from .models import Category, CommandRecord
 def project_history_path(git_common_dir: Path) -> Path:
     """`<data>/history/<repository name>-<key>.jsonl`; the key is a hash of the
     repository's Git directory, so two repositories with the same name differ."""
-    common = Path(os.path.abspath(git_common_dir))
-    key = hashlib.sha256(os.fsencode(str(common))).hexdigest()[:12]
-    owner = common.parent if common.name == ".git" else common
-    name = re.sub(r"[^A-Za-z0-9._-]", "_", owner.name)[:40] or "repository"
-    return datadir.path(datadir.HISTORY_FOLDER) / f"{name}-{key}.jsonl"
+    return datadir.repository_file(datadir.HISTORY_FOLDER, git_common_dir, ".jsonl")
 
 
 def legacy_history_path(git_common_dir: Path) -> Path:

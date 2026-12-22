@@ -30,7 +30,7 @@ from gitcc.git.runner import GitRunner
 from gitcc.git.sync import blocked_remote, fetch_remote
 from gitcc.groups import RepoGroups
 from gitcc.settings import Settings
-from gitcc.widgets import branch_style, layout, summaries
+from gitcc.widgets import background, branch_style, layout, summaries
 from gitcc.widgets.action_gate import ActionGate, ActionKind
 from gitcc.widgets.branch_css import BranchKind
 from gitcc.widgets.branches_page import BranchesPage
@@ -44,6 +44,7 @@ from gitcc.widgets.layout_report import LayoutReport
 from gitcc.widgets.push_page import PushPage
 from gitcc.widgets.repo_groups_ui import RepoGroupsController
 from gitcc.widgets.repo_list import GroupDot
+from gitcc.widgets.pipelines_page import PipelinesPage
 from gitcc.widgets.repository_page import RepositoryPage
 from gitcc.widgets.workspace_page import WorkspacePage
 from gitcc.win.branches import BranchesMixin
@@ -51,6 +52,7 @@ from gitcc.win.commit import CommitMixin
 from gitcc.win.group_mode import GroupModeMixin
 from gitcc.win.lifecycle import LifecycleMixin
 from gitcc.win.menu import MenuMixin
+from gitcc.win.pipelines import PipelinesMixin
 from gitcc.win.push import PushMixin
 from gitcc.win.remotes import RemotesMixin
 from gitcc.win.run import RunMixin
@@ -69,7 +71,7 @@ _OPERATION_TEXT = {
 
 
 class MainWindow(RunMixin, TrustMixin, LifecycleMixin, MenuMixin, GroupModeMixin, RemotesMixin, SyncMixin,
-                 BranchesMixin, CommitMixin, PushMixin, Adw.ApplicationWindow):
+                 BranchesMixin, CommitMixin, PushMixin, PipelinesMixin, Adw.ApplicationWindow):
     __gtype_name__ = "GitccMainWindow"
 
     def __init__(self, app: Adw.Application, settings: Settings, runner: GitRunner):
@@ -316,6 +318,23 @@ class MainWindow(RunMixin, TrustMixin, LifecycleMixin, MenuMixin, GroupModeMixin
         # Every branch in one table (M35): read-only, its steps on the other pages.
         self._repository_page = RepositoryPage()
         self._repository_page.connect("explore-requested", self._on_repository_explore)
+        # Sequences of single actions, one step at a time (M37).
+        self._pipelines_page = PipelinesPage()
+        self._pipelines_page.connect("start-requested", lambda _p, name: self._run(self._start_pipeline(name)))
+        self._pipelines_page.connect("toast", lambda _p, message: self.toast(message))
+        # S3a: the next step's dry run (queries only), Run… (dry run again, the one
+        # confirmation, then the step through _run), a step waiting on its conflicts.
+        self._pipelines_page.connect(
+            "dry-run-requested", lambda _p, name, index: background.start(self._pipeline_dry_run(name, index)))
+        self._pipelines_page.connect(
+            "run-requested",
+            lambda _p, name, index, message: background.start(self._pipeline_run_step(name, index, message)))
+        self._pipelines_page.connect(
+            "waiting-check-requested", lambda _p, name: background.start(self._pipeline_check_waiting(name)))
+        # S4: Undo last step… (its confirmation, then the undo through _run).
+        self._pipelines_page.connect("undo-requested", lambda _p, name: background.start(self._pipeline_undo(name)))
+        self._pipelines_page.connect("restore-requested",
+                                     lambda _p, name: background.start(self._pipeline_restore(name)))
         self._init_page = InitPage()
         self._workspace_page.connect("stage-requested", lambda _p, paths: self._on_stage_requested(paths))
         self._workspace_page.connect("unstage-requested", lambda _p, paths: self._run_on_target("unstage", paths))
@@ -347,6 +366,9 @@ class MainWindow(RunMixin, TrustMixin, LifecycleMixin, MenuMixin, GroupModeMixin
         )
         self._page_branches = self._stack.add_titled_with_icon(
             self._branches_page, "branches", "Branches", "gitcc-branch-symbolic"
+        )
+        self._page_pipelines = self._stack.add_titled_with_icon(
+            self._pipelines_page, "pipelines", "Pipelines", "gitcc-pipeline-symbolic"
         )
         self._page_repository = self._stack.add_titled_with_icon(
             self._repository_page, "repository", "Repository", "view-list-symbolic"
@@ -448,7 +470,7 @@ class MainWindow(RunMixin, TrustMixin, LifecycleMixin, MenuMixin, GroupModeMixin
             # Milestone 22, M3–M8: every part has its narrow layout.
             self._narrow = on
             for part in (self._context_band, self._workspace_page, self._push_page, self._group_push_page,
-                         self._branches_page, self._repository_page, self._console):
+                         self._branches_page, self._pipelines_page, self._repository_page, self._console):
                 part.set_narrow(on)
             self._status.set_narrow(on)
             self._update_switches()
@@ -552,7 +574,7 @@ class MainWindow(RunMixin, TrustMixin, LifecycleMixin, MenuMixin, GroupModeMixin
     # =========================================================================
 
     def _show_page(self, name: str) -> None:
-        """Alt+1…5. Pages that need a repository stay where they are without one."""
+        """Alt+1…6. Pages that need a repository stay where they are without one."""
         if name == "init" or self.repo is not None:
             self._stack.set_visible_child_name(name)
 
@@ -569,7 +591,8 @@ class MainWindow(RunMixin, TrustMixin, LifecycleMixin, MenuMixin, GroupModeMixin
         # Initial focus per page (F18): keyboard users start where the work is.
         push = self._group_push_page if self._group is not None else self._push_page
         page = {"workspace": self._workspace_page, "push": push, "branches": self._branches_page,
-                "repository": self._repository_page, "init": self._init_page}.get(
+                "pipelines": self._pipelines_page, "repository": self._repository_page,
+                "init": self._init_page}.get(
                     self._stack.get_visible_child_name())
         if page is not None and self.repo is not None or page is self._init_page:
             GLib.idle_add(lambda: page.focus_default() and False)
@@ -584,6 +607,7 @@ class MainWindow(RunMixin, TrustMixin, LifecycleMixin, MenuMixin, GroupModeMixin
         self._push_page.update(state)
         self._branches_page.update(state)
         self._repository_page.update(state)
+        self._pipelines_page.update(state)
         self._init_page.set_open_branch(state.head.head if state and not state.head.detached else None)
 
         if state is not None:

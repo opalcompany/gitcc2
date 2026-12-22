@@ -19,14 +19,18 @@ from gitcc.widgets.layout import grid_cells, wrap_rows
 class WrapBox(Gtk.Widget):
     __gtype_name__ = "GitccWrapBox"
 
-    def __init__(self, spacing: int = 6, row_spacing: int = 4, grid: bool = False, **kwargs):
+    def __init__(self, spacing: int = 6, row_spacing: int = 4, grid: bool = False,
+                 max_natural: int | None = None, **kwargs):
         """`grid`: fixed rows and columns (owner, 2026-12-08): every cell as wide as
         the widest child needs, as many columns as fit, stretched to fill the row
-        (`layout.grid_cells`); else each child at its own width."""
+        (`layout.grid_cells`); else each child at its own width. `max_natural`:
+        the natural width asked at most (px), so a long sentence wraps instead of
+        asking for one endless row where the width is free (a sideways scroller)."""
         super().__init__(**kwargs)
         self._spacing = spacing
         self._row_spacing = row_spacing
         self._grid = grid
+        self._max_natural = max_natural
 
     # -- children -----------------------------------------------------------------------
 
@@ -82,6 +86,8 @@ class WrapBox(Gtk.Widget):
             sizes = [c.measure(Gtk.Orientation.HORIZONTAL, -1) for c in shown]
             minimum = max(s[0] for s in sizes)  # one child per row
             natural = sum(s[1] for s in sizes) + self._spacing * (len(sizes) - 1)
+            if self._max_natural is not None:
+                natural = max(minimum, min(natural, self._max_natural))
             return minimum, natural, -1, -1
         if for_size < 0:  # no width given: as at the natural width (one row)
             for_size = self.do_measure(Gtk.Orientation.HORIZONTAL, -1)[1]

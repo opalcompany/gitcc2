@@ -320,6 +320,36 @@ def _page_rules(config: Config, dark: bool, tint: float) -> list[str]:
     return rules
 
 
+# The Pipelines page's overview (owner, 2026-12-22): cards all of one size on a
+# dark board. The cards are opaque (`mix` with the window's background, as inside
+# a tinted page), so a tint never sits on the board's black and the text keeps
+# the contrast it has everywhere else.
+BOARD = "gitcc-board"
+BOARD_CARD = "gitcc-board-card"
+BOARD_WORD = "gitcc-board-word"  # words drawn on the board itself (the ▶ between cards)
+BOARD_NEXT = "gitcc-board-next"  # the run's next step
+BOARD_LIT = "gitcc-board-lit"  # the card of the block pointed at
+
+
+def board_word_color(board: str) -> str:
+    """Black or white, whichever reads better on the board's color."""
+    value = rgb(board)
+    return "#ffffff" if contrast((255, 255, 255), value) >= contrast((0, 0, 0), value) else "#000000"
+
+
+def _board_rules(config: Config, dark: bool, tint: float) -> list[str]:
+    board = config.color("pipelines.board", dark)
+    rules = [f".{BOARD} {{ background-color: {board}; border-radius: 12px; }}\n",
+             f".{BOARD} .{BOARD_WORD} {{ color: {board_word_color(board)}; }}\n",
+             f".{BOARD} .{BOARD_CARD} {{ background-color: @window_bg_color; border-radius: 10px; }}\n",
+             f".{BOARD} .{BOARD_CARD}.{BOARD_NEXT} {{ box-shadow: 0 0 0 2px @accent_bg_color; }}\n",
+             f".{BOARD} .{BOARD_CARD}.{BOARD_LIT} {{ box-shadow: 0 0 0 3px {board_word_color(board)}; }}\n"]
+    for kind in BranchKind:
+        rules.append(f".{BOARD} .{BOARD_CARD}.{tint_css_class(kind)} {{ background-color: "
+                     f"mix(@window_bg_color, {config.color(kind.key, dark)}, {tint}); }}\n")
+    return rules
+
+
 def file_css_class(key: str) -> str:
     """Row and legend class of a color key (commit_filter.color_key: tier and hue)."""
     return f"gitcc-file-{key}"
@@ -399,6 +429,7 @@ def branch_css(config: Config, dark: bool) -> str:
     rules += _sync_rules(config, dark)
     rules += _distance_rules(config, dark)
     rules += zoom_rules()  # panel zoom (owner, 2026-12-19; widgets/zoom.py)
+    rules += _board_rules(config, dark, tint)
     if tint:
         rules += _page_rules(config, dark, tint)
     return "".join(rules)

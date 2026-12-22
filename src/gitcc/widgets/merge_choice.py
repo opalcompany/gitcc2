@@ -73,11 +73,6 @@ class MergeInput:
     # another one (nothing is switched: merge_into), None when they are the same.
     on: str | None = None
     target_oid: str | None = None  # the destination's commit the dry run saw (M32)
-    # M33: "Then delete <source>…" is offered for a local source that is not
-    # protected (the Delete dialog checks everything again); `dirty` counts the
-    # uncommitted tracked changes of the work tree, also when the destination is
-    # not the branch you are on (switching would carry them).
-    source_protected: bool = False
 
 
 @dataclass(frozen=True)
@@ -289,9 +284,6 @@ class Look(enum.Enum):
     TIE = "tie"  # the new merge commit: both colors
     PACK = "pack"  # the new squash commit: striped, dashed while its message is to write
     EARLIER = "earlier"  # "+ n earlier": commits not drawn
-    # A step decided later in its own window ("Then merge back", M34 + ticks
-    # drawn, owner 2026-12-16): a hollow bead, dashed outline.
-    NEXT = "next"
 
 
 class Mark(enum.Enum):
@@ -299,9 +291,6 @@ class Mark(enum.Enum):
     NONE = "none"  # the branch does not hold the commit
     HAS = "has"  # it does: a bead
     LOST = "lost"  # it no longer will: a bead struck through, red
-
-
-BACK_KEY = "new:merge-back"
 
 
 @dataclass(frozen=True)
@@ -334,10 +323,8 @@ class Picture:
     beads: tuple[Bead, ...]  # top to bottom, newest first
     note: str = ""
     # The column of the branch you are on (its chip in the current branch's color
-    # and icon), None when neither (M32: merging elsewhere); "Then switch" moves it.
+    # and icon), None when neither (M32: merging elsewhere).
     here: int | None = TO
-    # The from column's name replaced by this, with the delete icon ("Then delete").
-    gone: str = ""
 
 
 def where(picture: Picture, bead: Bead) -> str:
@@ -409,99 +396,59 @@ def now_picture(m: MergeInput) -> Picture | None:
     return Picture("Now", (m.source, m.current), tuple(_order(theirs, yours) + _shared(c)), note, here)
 
 
-def _steps(m: MergeInput, then: frozenset) -> tuple[str, ...]:
-    """The ticks drawn, in words for the picture's title (never a picture alone)."""
-    words = []
-    if then & {Then.SWITCH, Then.SWITCH_AND_DELETE}:
-        words.append(f"then you are on {m.current}")
-    if Then.COMMIT in then:
-        words.append("then committed")
-    if then & set(DELETES):
-        words.append(f"then {m.source} deleted")
-    if Then.BRING_BACK in then:
-        words.append(f"then {m.current} merged back into {m.source}")
-    return tuple(words)
-
-
-def after_picture(m: MergeInput, choice: Choice, then: frozenset = frozenset()) -> Picture | None:
+def after_picture(m: MergeInput, choice: Choice) -> Picture | None:
     """Both branches as they will be after `choice`, with the same keys as in "Now":
-    a commit that comes into the destination gets a bead in its column too.
-
-    `then`: the "Afterwards" ticks that will run (`offered()`), drawn too (owner,
-    2026-12-16): "Then switch" moves the current branch's chip to the destination;
-    a delete empties the from column ("<from> deleted"), its commits struck through
-    when no branch keeps them (after a pack); "Then merge back" a hollow bead in
-    the from column, the merge chosen in the next window; "Then commit" (or a pack
-    made here with its message) a solid pack bead. The Push page is not drawn:
-    nothing is pushed. The title says each step in words."""
+    a commit that comes into the destination gets a bead in its column too. Only
+    the merge itself (M37 S6, owner 2026-12-22: what follows a merge is a pipeline's
+    step now, the "Then…" ticks went)."""
     c = m.comparison
     if c is None:
         return None
     cur, src = m.current, m.source
-    deleting = bool(then & set(DELETES))
-    on_destination = m.on is None or bool(then & {Then.SWITCH, Then.SWITCH_AND_DELETE})
-    suffix = "".join(f" · {step}" for step in _steps(m, then))
-    # What the source still holds: nothing once deleted.
-    keep = Mark.NONE if deleting else Mark.HAS
-    shared = _shared(c, (keep, Mark.HAS))
+    shared = _shared(c, (Mark.HAS, Mark.HAS))
     yours = _side(c, False, (Mark.NONE, Mark.HAS))
 
-    def picture(title: str, beads, note: str = "", gone: str = "") -> Picture:
-        here = TO if on_destination else (FROM if m.on == src and not deleting else None)
-        gone = gone or (f"{src} deleted" if deleting else "")
-        return Picture(title + suffix, (src, cur), tuple(beads), note, here, gone)
+    def picture(title: str, beads, note: str = "") -> Picture:
+        here = TO if m.on is None else (FROM if m.on == src else None)
+        return Picture(title, (src, cur), tuple(beads), note, here)
 
     if choice is Choice.FORWARD:
-        theirs = _side(c, True, (keep, Mark.HAS))
-        return picture(f"After: {cur} moved forward", _order(theirs) + shared,
-                       f"Its commits stay on {cur}." if deleting else "")
+        theirs = _side(c, True, (Mark.HAS, Mark.HAS))
+        return picture(f"After: {cur} moved forward", _order(theirs) + shared)
     if choice is Choice.TIE:
-        theirs = _side(c, True, (keep, Mark.HAS))
+        theirs = _side(c, True, (Mark.HAS, Mark.HAS))
         tie = Bead(TIE_KEY, f"New merge commit: joins {src} into {cur}", Look.TIE, (Mark.NONE, Mark.HAS))
-        return picture("After: both histories, tied together", (tie, *_order(theirs, yours), *shared),
-                       f"Its commits stay on {cur}." if deleting else "")
+        return picture("After: both histories, tied together", (tie, *_order(theirs, yours), *shared))
     if choice is Choice.PACK:
-        return _pack_picture(m, then, deleting, shared, yours, picture)
+        return _pack_picture(m, shared, yours, picture)
     theirs = _side(c, True, (Mark.HAS, Mark.HAS))
     lost = _side(c, False, (Mark.NONE, Mark.LOST))
     note = f"Struck through: no longer on {cur}." if c.current_commits else ""
     return picture(f"After: {cur} is exactly {src}", _order(theirs, lost) + shared, note)
 
 
-def _pack_picture(m: MergeInput, then: frozenset, deleting: bool, shared, yours, picture) -> Picture:
+def _pack_picture(m: MergeInput, shared, yours, picture) -> Picture:
     """A pack: one new commit in the destination standing for the source's work,
-    whose own commits stay in the from column only (struck through when the source
-    is deleted: then on no branch); "Then merge back" a hollow bead on top of the
-    from column."""
+    whose own commits stay in the from column only."""
     c = m.comparison
     cur, src = m.current, m.source
-    theirs = _side(c, True, (Mark.LOST if deleting else Mark.HAS, Mark.NONE))
+    theirs = _side(c, True, (Mark.HAS, Mark.NONE))
     # The pack's bead links only to the commits it stands for (M34: not those from
     # before the destination was last merged into the source).
     keys = tuple(b.key for _w, b in theirs if b.key not in c.earlier and b.key not in c.brought_in)
-    draft = m.on is None and Then.COMMIT not in then  # staged only: the message is written in Workspace
-    state = ("message to write" if draft else
-             "committed after the summary" if m.on is None else "its message written here")
+    draft = m.on is None  # staged only: the message is written in Workspace
+    state = "message to write" if draft else "its message written here"
     pack = Bead(PACK_KEY, f"New commit with the changes of {_count(packed(c), c)} ({state})", Look.PACK,
                 (Mark.NONE, Mark.HAS), same=keys, draft=draft)
     title = f"After: {src}'s work packed into one commit"
     beads = [pack, *_order(theirs, yours), *shared]
-    if deleting:
-        return picture(title, beads,
-                       f"Struck through: on no branch once {src} is deleted (their changes are in the new commit).",
-                       f"{src} deleted: its commits on no branch")
-    if Then.BRING_BACK in then:
-        back = Bead(BACK_KEY, f"Merge of {cur} back into {src} (you choose how in the next window)", Look.NEXT,
-                    (Mark.HAS, Mark.NONE))
-        return picture(title, [back, *beads], f"Hollow: a step you decide in the next window. {src} keeps its commits.")
     return picture(title, beads, f"{src}'s commits stay on {src}; {cur} gets one new commit with their changes.")
 
 
 @dataclass(frozen=True)
 class Line:
     """A column's line between two of its beads (rows `top` < `bottom`): the
-    branch's commits by date. Dashed toward or between lost commits and from a
-    step decided later."""
+    branch's commits by date. Dashed toward or between lost commits."""
     lane: int
     top: int
     bottom: int
@@ -515,14 +462,14 @@ def lines(picture: Picture) -> list[Line]:
         rows = [i for i, bead in enumerate(picture.beads) if bead.has(lane)]
         for top, bottom in zip(rows, rows[1:]):
             a, b = picture.beads[top], picture.beads[bottom]
-            dashed = Mark.LOST in (a.marks[lane], b.marks[lane]) or a.look is Look.NEXT
+            dashed = Mark.LOST in (a.marks[lane], b.marks[lane])
             result.append(Line(lane, top, bottom, dashed))
     return result
 
 
 def new_on_top(now: Picture | None, after: Picture | None) -> int:
     """How many rows "After" has on top that "Now" has not (a merge commit, a pack
-    commit, a merge back): "Now" leaves that many rows empty on top, so the same
+    commit): "Now" leaves that many rows empty on top, so the same
     commits sit on the same line in both (owner, 2026-12-16). Below them both
     pictures list the same commits in the same order."""
     if now is None or after is None:
@@ -607,56 +554,13 @@ class Fact:
     tone: Tone
 
 
-class Then(enum.Enum):
-    """What may follow a merge, by a tick (off by default), each with its own dialog."""
-    PUSH_PAGE = "push-page"  # open the Push page
-    DELETE_SOURCE = "delete-source"  # open Delete branch… for the source
-    # The source is the branch you are on (M32: merged into another one): switch to
-    # the destination first, then Delete branch… (owner, 2026-12-16).
-    SWITCH_AND_DELETE = "switch-and-delete"
-    SWITCH = "switch"  # go to the destination you merged into (owner, 2026-12-16)
-    # A pack into the current branch: the usual commit summary with the window's
-    # message, then the commit (owner, 2026-12-16).
-    COMMIT = "commit"
-    # M34 (owner, 2026-12-16): after a pack, merge the destination back into the
-    # source (through the "Merge…" window again), so that the source keeps its own
-    # commits and the next pack brings only the new ones.
-    BRING_BACK = "bring-back"
-
-
-DELETES = (Then.DELETE_SOURCE, Then.SWITCH_AND_DELETE)
-
-
-@dataclass(frozen=True)
-class Tick:
-    """One "Afterwards" tick. `why_not`: shown grey with this reason (owner,
-    2026-12-16: "the option grey, and why"); `needs`: only with that other tick on
-    (else grey with `needs_why`); `not_with`: grey while one of those is on (with
-    `not_with_why`)."""
-    then: Then
-    label: str
-    why_not: str | None = None
-    needs: Then | None = None
-    needs_why: str = ""
-    not_with: tuple[Then, ...] = ()
-    not_with_why: str = ""
-
-    def blocked(self, on) -> str | None:
-        """Why it is grey with the ticks `on` set (None: it may be ticked)."""
-        if self.why_not is not None:
-            return self.why_not
-        if self.needs is not None and self.needs not in on:
-            return self.needs_why
-        if any(other in on for other in self.not_with):
-            return self.not_with_why
-        return None
-
-
 @dataclass(frozen=True)
 class BranchRow:
-    """One branch in the table: what its commits become, what is pushed, what may
-    follow. `message`: the prefill of an editable message (None: no field);
-    `note`: a short remark under the commits (where the message is written)."""
+    """One branch in the table: what its commits become, what is pushed.
+    `message`: the prefill of an editable message (None: no field); `note`: a
+    short remark under the commits (where the message is written). What follows
+    a merge (switch, commit, push, delete, merge back) is a pipeline's step (M37
+    S6, owner 2026-12-22: the "Then…" ticks went)."""
     branch: str
     kind: BranchKind
     role: str  # "from" / "to"
@@ -665,18 +569,6 @@ class BranchRow:
     lost: bool = False  # commits leave this branch (overwrite): struck, error color
     message: str | None = None
     note: str | None = None
-    ticks: tuple[Tick, ...] = ()  # none: "—"
-
-    def tick(self, then: Then) -> Tick | None:
-        return next((t for t in self.ticks if t.then is then), None)
-
-
-def offered(rows: tuple[BranchRow, ...], ticked: set[Then] | frozenset[Then]) -> frozenset[Then]:
-    """The ticks that run: ticked, not grey, the tick each needs on too, none it
-    excludes on."""
-    ticks = {t.then: t for row in rows for t in row.ticks if t.why_not is None}
-    on = {then for then in ticked if then in ticks}
-    return frozenset(then for then in on if ticks[then].blocked(on) is None)
 
 
 def _ahead_after(m: MergeInput, choice: Choice) -> int | None:
@@ -782,78 +674,6 @@ def _titles_of(paragraph: str, said: list[str]) -> bool:
     return len(parts) > 1 and all(part in titles for part in parts)
 
 
-def _no_switch(m: MergeInput, then: str) -> str | None:
-    """Why gitcc cannot switch to the destination after the merge (None: it can):
-    uncommitted changes would be carried along. Group mode too (owner, 2026-12-16:
-    the group gaps): every project switches, all or nothing, as from the bar."""
-    if m.dirty:
-        return (f"{m.on} has uncommitted changes in {plural(m.dirty, 'file')}: switching would carry them "
-                f"to {m.current}. Commit or discard them first.")
-    return None
-
-
-def _staged_only(m: MergeInput, option: Option) -> bool:
-    """A pack into the branch you are on: its changes are only staged until the
-    commit ("Then commit")."""
-    return option.choice is Choice.PACK and m.on is None
-
-
-def _delete_source(m: MergeInput, option: Option) -> Tick | None:
-    """The source row's tick. Only for a local source and a merge (a remote branch
-    goes only with its local one; the overwrite's source is a remote branch). Grey,
-    with its reason, rather than hidden (owner, 2026-12-16)."""
-    src, cur = m.source, m.current
-    if m.source_kind is not BranchKind.LOCAL or option.choice is Choice.OVERWRITE:
-        return None
-    protected = (f"{src} is a protected branch (safety.protected_branches): it is not deleted from here."
-                 if m.source_protected else None)
-    if src == m.on:  # merged into another branch while on it (M32): switch first
-        label = f"Then switch to {cur} and delete {src}…"
-        return Tick(Then.SWITCH_AND_DELETE, label, protected or _no_switch(m, f"delete {src} with Delete a branch…"))
-    label = f"Then delete {src}…"
-    if protected:
-        return Tick(Then.DELETE_SOURCE, label, protected)
-    if _staged_only(m, option):
-        return Tick(Then.DELETE_SOURCE, label, needs=Then.COMMIT,
-                    needs_why="Only with \"Then commit\": until the commit its changes are only staged.")
-    return Tick(Then.DELETE_SOURCE, label)
-
-
-def _bring_back(m: MergeInput, option: Option) -> Tick | None:
-    """M34 (owner, 2026-12-16): after a pack of a local branch, "Then merge <to> back
-    into <from>…": the "Merge…" window again, for that pair (its dry run and its
-    summary; nothing runs from here), so <from> keeps its own commits and its next
-    pack brings only what is new. Never with deleting <from>. Group mode too
-    (owner, 2026-12-16: the group gaps): the group's "Merge…" window, every project."""
-    src, cur = m.source, m.current
-    if option.choice is not Choice.PACK or m.source_kind is not BranchKind.LOCAL:
-        return None
-    label = f"Then merge {cur} back into {src}…"
-    exclusive = dict(not_with=DELETES, not_with_why=f"Not together with deleting {src}.")
-    if _staged_only(m, option):
-        return Tick(Then.BRING_BACK, label, needs=Then.COMMIT,
-                    needs_why="Only with \"Then commit\": the pack must be a commit first.", **exclusive)
-    return Tick(Then.BRING_BACK, label, **exclusive)
-
-
-def _destination_ticks(m: MergeInput, option: Option, ahead: int | None) -> tuple[Tick, ...]:
-    """The destination row's ticks: commit a pack made on the branch you are on;
-    switch to a destination you are not on; open the Push page (after the switch
-    there: only the branch you are on is pushed)."""
-    cur, choice = m.current, option.choice
-    if choice is Choice.OVERWRITE:
-        return ()
-    if _staged_only(m, option):  # the commit opens the Push page itself when there is something
-        return (Tick(Then.COMMIT, "Then commit in every project" if m.group is not None
-                     else "Then commit (the commit summary first)"),)
-    if m.on is not None:
-        switch = Tick(Then.SWITCH, f"Then switch to {cur}", _no_switch(m, "push it"))
-        push = Tick(Then.PUSH_PAGE, "Then open the Push page", switch.why_not, needs=Then.SWITCH,
-                    needs_why=f"Only with \"Then switch to {cur}\": only the branch you are on is pushed.")
-        return switch, push
-    return (Tick(Then.PUSH_PAGE, "Then open the Push page"),) if ahead != 0 else ()
-
-
 def table_rows(m: MergeInput, option: Option) -> tuple[BranchRow, BranchRow]:
     """The two rows of the table, (from, to), for the choice shown."""
     c = m.comparison
@@ -861,12 +681,8 @@ def table_rows(m: MergeInput, option: Option) -> tuple[BranchRow, BranchRow]:
     n_theirs = _count(c.source_commits if c else (), c)
     target_kind = BranchKind.LOCAL if m.on is not None else BranchKind.CURRENT
 
-    # -- the source: never changed by the merge; may be deleted afterwards, or get
-    # the destination merged back (M34), never both
-    delete, back = _delete_source(m, option), _bring_back(m, option)
-    if delete is not None and back is not None:
-        delete = replace(delete, not_with=(Then.BRING_BACK,), not_with_why=f"Not together with merging {cur} back.")
-    source = BranchRow(src, m.source_kind, "from", "unchanged", ticks=tuple(t for t in (back, delete) if t))
+    # -- the source: never changed by the merge
+    source = BranchRow(src, m.source_kind, "from", "unchanged")
 
     # -- the destination: what it gets, its message, what is pushed
     message, note = None, None
@@ -881,9 +697,8 @@ def table_rows(m: MergeInput, option: Option) -> tuple[BranchRow, BranchRow]:
         if c is not None and c.earlier:
             commits += f" (since {cur} was last merged into {src})"
         message = pack_message(m)
-        if _staged_only(m, option):
-            note = ("The changes are staged and this message goes to Workspace; \"Then commit\" commits "
-                    "them at once, after the summary.")
+        if m.on is None:  # a pack into the branch you are on: only staged until the commit
+            note = "The changes are staged and this message goes to Workspace, where you commit them."
     else:
         yours = c.current_commits if c else ()
         commits = f"becomes {src}" + (f"; −{_count(yours, c)} of its own" if yours else "")
@@ -899,8 +714,7 @@ def table_rows(m: MergeInput, option: Option) -> tuple[BranchRow, BranchRow]:
     else:
         push = "Counted on the Push page"
 
-    target = BranchRow(cur, target_kind, "to", commits, push, lost, message, note,
-                       _destination_ticks(m, option, ahead))
+    target = BranchRow(cur, target_kind, "to", commits, push, lost, message, note)
     return source, target
 
 

@@ -19,9 +19,7 @@ from gitcc.git.runner import display_command
 from gitcc.widgets import dialogs, summaries
 from gitcc.widgets.explorer_window import ExplorerWindow
 from gitcc.widgets.group_switch_dialog import ask_group_switch
-from gitcc.widgets import merge_steps
-from gitcc.widgets.merge_choice import Then
-from gitcc.widgets.merge_steps import Steps, StepView
+from gitcc.widgets.merge_steps import StepView
 from gitcc.widgets.merge_window import MergeWindow
 from gitcc.widgets.new_branch_dialog import NewBranchDialog
 
@@ -91,7 +89,7 @@ class BranchesMixin:
         ask_group_switch(self, branch, plan, locals_of, dirty, switch, self._group_dropdowns_back)
 
     async def _group_switch(self, group: GroupRepo, branch: str, starts: dict[str, str] | None = None) -> bool:
-        """True when every project switched (for a step after it, `_run(then=)`)."""
+        """True when every project switched."""
         try:
             await group.switch(branch, starts)
         except GroupSwitchError as exc:
@@ -113,7 +111,7 @@ class BranchesMixin:
 
     # -- delete branch ------------------------------------------------------------------
 
-    async def _confirm_delete_branch(self, name: str, step: StepView | None = None, after=None) -> None:
+    async def _confirm_delete_branch(self, name: str) -> None:
         """Delete branch… (M18): local only, not the current one, not protected
         (Repo.delete_plan refuses those). Destructive, default Cancel; Repo checks
         everything again before running. Owner, 2026-12-04:
@@ -122,16 +120,28 @@ class BranchesMixin:
         - in sync: "Delete local only" or "Delete local and remote" (unless the
           remote branch cannot go: protected, the remote's default, network refused);
         - always: how far it is from each protected branch, local and remote;
-        - the commits that would be lost are listed ("Delete anyway" with -D).
-        `step`: a later step of a merge (merge_steps); `after`: the next step, once
-        the branch is deleted."""
+        - the commits that would be lost are listed ("Delete anyway" with -D)."""
         if self._group is not None:
-            await self._confirm_group_delete(self._group, name, step, after)
+            await self._confirm_group_delete(self._group, name)
             return
         repo = self.repo
         if repo is None:
             return
         plan = await repo.delete_plan(name)
+
+        def delete(with_remote: bool) -> None:
+            if self.repo is repo:
+                self._run(lambda: self._delete_branch(repo, plan, with_remote))
+
+        self._show_delete_dialog(repo, plan, delete)
+
+    def _show_delete_dialog(self, repo: Repo, plan, on_delete, *, step: StepView | None = None,
+                            on_cancel=None, only: bool | None = None) -> None:
+        """The Delete branch… dialog of `plan` (read by Repo.delete_plan right
+        before): `on_delete(with_remote)` runs the deletion chosen. `only`: a
+        pipeline's step (M37) decided already, local only (False) or local and
+        remote (True): only that button is offered, with every list and rule."""
+        name = plan.branch
         state = repo.state
         fetched = (summaries.relative_time(state.last_fetch) if state and state.last_fetch else "never fetched")
         local_cmd = display_command(["git", *delete_args(name, plan.force)])
@@ -142,8 +152,21 @@ class BranchesMixin:
         distance = dialogs.titled_list("Compared with the protected branches",
                                        summaries.distance_rows(plan.protected)) if plan.protected else None
         both = plan.in_sync and plan.remote_refused is None
+        if only and not both:
+            # Checked by the step's dry run just before; changed since: nothing is asked.
+            dialogs.inform(self, f"{plan.upstream or 'The remote branch'} cannot be deleted now",
+                           "Its rules no longer allow it (in sync, not protected, not the remote's default). "
+                           "Nothing was deleted: check the step again.")
+            return
+        if only is False:
+            both = False
         parts: list[Gtk.Widget | None] = []
-        if plan.upstream_oid is not None and not plan.in_sync:
+        if only is False and plan.in_sync:
+            heading = f"Delete {name} only here?"
+            body = (summaries.sync_sentence(name, plan.upstream, 0, 0, fetched)
+                    + f" Only the local branch is deleted: {plan.upstream} stays.")
+            local_label = "Delete local only"
+        elif plan.upstream_oid is not None and not plan.in_sync:
             # The decision as heading; "anyway" when commits would be lost (audit, usability).
             heading = f"Delete {name} only here?"
             body = (summaries.sync_sentence(name, plan.upstream, plan.upstream_ahead, plan.upstream_behind, fetched)
@@ -189,27 +212,14 @@ class BranchesMixin:
                                       f"{plan.tip_oid[:7]}: if someone pushed to it since your last fetch, Git "
                                       "refuses and nothing is deleted. Others keep their copy until they fetch."))
         parts.append(dialogs.note(f"Local only: {local_cmd}" if both else local_cmd))
-        actions = [("local", local_label, Adw.ResponseAppearance.DESTRUCTIVE)]
+        actions = [] if only else [("local", local_label, Adw.ResponseAppearance.DESTRUCTIVE)]
         if both:
             actions.append(("both", "Delete local and remote", Adw.ResponseAppearance.DESTRUCTIVE))
-
-        def delete(response: str) -> None:
-            if self.repo is repo:
-                self._run(lambda: self._delete_branch(repo, plan, response == "both"), then=after)
-
-        dialogs.choose(self, heading, body, actions, delete, dialogs.stack(*parts), wide=True, step=step,
-                       on_cancel=self._delete_skipped(name, step))
-
-    def _delete_skipped(self, name: str, step: StepView | None):
-        """The Delete dialog of a merge's step closed without deleting: said, with
-        "Delete…" to open it again (merge_steps). None for a Delete on its own."""
-        if step is None:
-            return None
-        return lambda: self.toast(step.skipped, "Delete…",
-                                  on_click=lambda: self._run(self._confirm_delete_branch(name)))
+        dialogs.choose(self, heading, body, actions, lambda response: on_delete(response == "both"),
+                       dialogs.stack(*parts), wide=True, step=step, on_cancel=on_cancel)
 
     async def _delete_branch(self, repo: Repo, plan, with_remote: bool) -> bool:
-        """True when deleted (for the step after it, `_run(then=)`)."""
+        """True when deleted."""
         await repo.delete_branch(plan, with_remote)
         # The push URLs are not recorded as known (audit M2): agreeing to delete a
         # branch there is not agreeing to send file contents there.
@@ -219,8 +229,7 @@ class BranchesMixin:
             self.toast(f"Deleted {plan.branch}")
         return True
 
-    async def _confirm_group_delete(self, group: GroupRepo, name: str, step: StepView | None = None,
-                                    after=None) -> None:
+    async def _confirm_group_delete(self, group: GroupRepo, name: str) -> None:
         """Delete branch… in group mode (3c): in every project that has it, the rules
         of a single repository per project, one confirmation. Per project: in sync or
         not with its remote branch, the commits that would be lost, the distance to
@@ -267,18 +276,17 @@ class BranchesMixin:
 
         def delete(response: str) -> None:
             if self._group is group:
-                self._run(lambda: self._group_delete(group, name, plans, response == "both"), then=after)
+                self._run(lambda: self._group_delete(group, name, plans, response == "both"))
 
         dialogs.choose(
             self, f"Delete {name} in {summaries.plural(len(plans), 'project')}?",
             ("Some commits exist only on this branch: they are listed. " if lost_any else "")
             + ("Its remote branches are in sync: delete only the local branches, or the remote ones too?"
                if offered else "Only the local branches are deleted; if one fails, the others come back."),
-            actions, delete, dialogs.stack(*parts), wide=True, step=step,
-            on_cancel=self._delete_skipped(name, step))
+            actions, delete, dialogs.stack(*parts), wide=True)
 
     async def _group_delete(self, group: GroupRepo, name: str, plans, with_remote: bool) -> bool:
-        """True when deleted everywhere (for the step after it, `_run(then=)`)."""
+        """True when deleted everywhere."""
         try:
             await group.delete_branch(plans, with_remote)
         except GroupUndoneError as exc:
@@ -291,30 +299,27 @@ class BranchesMixin:
 
     # -- merge --------------------------------------------------------------------------
 
-    def _open_merge_window(self, step: StepView | None = None, on_skip=None) -> bool:
+    def _open_merge_window(self) -> bool:
         """"Merge…" on the Branches page, or a pull that cannot fast-forward (M31,
         approved 2026-12-16): the one window with the four ways, each drawn before
         anything happens. It is the merge's summary (what comes from where, files by
         type, conflicts and a protected branch as warnings: then Cancel is the
         default) and runs nothing; a way chosen comes back to _on_merge_chosen. The
         page feeds it while it is open (the dry run may still be running). False:
-        not opened (no current branch, or one is open already).
-        `step`: opened as a later step of a merge ("Then merge back", merge_steps);
-        `on_skip` runs when it closes without a way chosen."""
+        not opened (no current branch, or one is open already). One merge, nothing
+        after it (M37 S6, owner 2026-12-22: what follows is a pipeline's step)."""
         facts = self._branches_page.merge_input()
         if facts is None or self._merge_window is not None:
             return False
-        window = MergeWindow(self, facts, step)
-        window.connect("chosen", lambda w, option: self._on_merge_chosen(w.facts, option, w.message, w.then))
-        window.connect("close-request", lambda w: self._on_merge_window_closed(w, on_skip))
+        window = MergeWindow(self, facts)
+        window.connect("chosen", lambda w, option: self._on_merge_chosen(w.facts, option, w.message))
+        window.connect("close-request", self._on_merge_window_closed)
         self._merge_window = window
         window.present()
         return True
 
-    def _on_merge_window_closed(self, window, on_skip=None) -> bool:
+    def _on_merge_window_closed(self, _window) -> bool:
         self._merge_window = None
-        if on_skip is not None and not window.chosen:
-            on_skip()
         return False  # let it close
 
     def _feed_merge_window(self) -> None:
@@ -333,7 +338,7 @@ class BranchesMixin:
             return
         window.update(facts)
 
-    def _on_merge_chosen(self, facts, option, message: str = "", then: frozenset = frozenset()) -> None:
+    def _on_merge_chosen(self, facts, option, message: str = "") -> None:
         """A way chosen in the "Merge…" window. A merge runs with the branch and the
         two commit ids the window showed (Repo.merge refuses if any changed, review
         (d), audit 2026-12-21 M2); the overwrite keeps its
@@ -350,135 +355,31 @@ class BranchesMixin:
         switched, your files stay.
 
         M33: `message` is the merge commit's (or the pack's) message as written in
-        the window; `then` the "Afterwards" ticks, run by _after_merge only when
-        the merge fully succeeded, each through its own page or dialog."""
+        the window."""
         group = self._group
         if (facts.group is not None) != (group is not None):
             self.toast("Group mode changed meanwhile: nothing was done. Open Merge… again.")
             return
         self._branches_page.begin_action()
-        after = (lambda: self._after_merge(facts, option, then, message)) if then else None
         if facts.on is not None and group is None:
-            self._run(lambda: self._merge_into(facts, option.strategy, message), then=after)
+            self._run(lambda: self._merge_into(facts, option.strategy, message))
         elif facts.on is not None:
-            self._run(lambda: self._group_merge_into(group, facts, option.strategy, message), then=after)
+            self._run(lambda: self._group_merge_into(group, facts, option.strategy, message))
         elif group is not None:
             if option.strategy is None:
                 self._run(self._confirm_group_overwrite(facts.source))
             else:
                 self._run(lambda: self._group_merge(group, facts.source, option.strategy, message,
-                                                    facts.group.ids), then=after)
+                                                    facts.group.ids))
         elif option.strategy is None:
             self._run(lambda: self._confirm_overwrite(facts.source))
         else:
             shown = (facts.target_oid, facts.comparison.tip) if facts.comparison and facts.target_oid else None
-            self._run(lambda: self._merge(facts.source, option.strategy, facts.current, message, shown),
-                      then=after)
-
-    def _after_merge(self, facts, option, then: frozenset, message: str) -> None:
-        """The ticks of the "Merge…" window, after a merge that succeeded (M33), as
-        numbered steps (merge_steps, owner 2026-12-16: "the second window looked like
-        the first one coming back"), one after the other, each only once the one
-        before it went through: the Push page is only opened (its own checks and
-        summary push); the source is deleted only through the usual Delete branch…
-        dialog, which lists what is lost and checks everything again; "Then commit"
-        goes through the usual commit summary (owner, 2026-12-16); "Then switch"
-        switches first; "Then merge back" (M34) opens the "Merge…" window again, over
-        the Branches page. A dialog of a step closed without going on stops the rest,
-        said in a toast with a button that opens that step again."""
-        steps = merge_steps.plan(option.choice, facts.source, facts.current, then, facts.group is not None)
-        if steps is not None:
-            self._merge_step(facts, steps, 0, message)
-
-    def _merge_step(self, facts, steps: Steps, index: int, message: str) -> None:
-        """Step `index` + 2 of `steps` (step 1 is the merge), then the next one."""
-        if index >= len(steps.rest):
-            return
-        then = steps.rest[index].then
-        view = steps.view(then)
-        next_step = lambda: self._merge_step(facts, steps, index + 1, message)  # noqa: E731
-        if then is Then.COMMIT:
-            self._confirm_commit(message, False, then=next_step, fresh=True, step=view)
-        elif then is Then.SWITCH:
-            self._run(self._switch_after_merge(facts), then=next_step)
-        elif then in (Then.DELETE_SOURCE, Then.SWITCH_AND_DELETE):
-            self._run(self._confirm_delete_branch(facts.source, view, after=next_step))
-        elif then is Then.BRING_BACK:
-            self._bring_back(facts.current, facts.source, view)
-        elif then is Then.PUSH_PAGE:
-            self._stack.set_visible_child_name("push")
-            self.toast(view.heading)
-            next_step()
-
-    def _bring_back(self, packed_into: str, source: str, step: StepView | None = None) -> None:
-        """M34 (owner, 2026-12-16): after packing `source` into `packed_into`, the
-        Branches page with `packed_into` on the left and `source` as the destination,
-        and its "Merge…" window: the user sees the dry run and chooses there (nothing
-        runs from here). Merged back, `source` keeps its own commits and its next pack
-        brings only what is new. `step`: the window says it is a later step of the
-        pack, and closing it says what was skipped, with "Merge back…". Group mode
-        too (owner, 2026-12-16: the group gaps): the group's view and its window."""
-        if self.repo is None and self._group is None:
-            return
-        self._branches_page.show_merge(packed_into, source)
-        self._stack.set_visible_child_name("branches")
-        facts = self._branches_page.merge_input()
-        on_skip = None
-        if step is not None:
-            on_skip = lambda: self.toast(step.skipped, "Merge back…",  # noqa: E731
-                                         on_click=lambda: self._bring_back(packed_into, source))
-        if facts is not None and (facts.source, facts.current) == (packed_into, source) and \
-                self._open_merge_window(step, on_skip):
-            if step is None:
-                self.toast(f"Now merge {packed_into} back into {source}: choose how below.")
-        else:
-            self.toast(f"Merge {packed_into} into {source} from here: choose {source} on the right.")
-
-    async def _switch_after_merge(self, facts) -> bool:
-        """"Then switch to <destination>" (owner, 2026-12-16); what was ticked with
-        it follows as its own steps (_merge_step): the Delete branch… dialog for the
-        source (it was the branch you were on, which git cannot delete, or another
-        one), the merge back, the Push page. The state is read again right before:
-        with uncommitted changes (a switch would carry them to the other branch) or
-        on another branch than the window saw, nothing happens (and nothing after it).
-        True when switched. Group mode (owner, 2026-12-16: the group gaps): the same
-        checks over every project, then the group switch (all or nothing)."""
-        if self._group is not None:
-            return await self._group_switch_after_merge(self._group, facts)
-        repo = self.repo
-        if repo is None:
-            return False
-        state = await repo.refresh()
-        dirty = sum(1 for c in state.status.changes if c.is_tracked_change)
-        if (state.head.head or "a detached HEAD") != facts.on or dirty:
-            self.toast(f"Not switched: {facts.on} has uncommitted changes now" if dirty else
-                       f"Not switched: you are no longer on {facts.on}")
-            return False
-        await self._switch(facts.current)
-        return True
-
-    async def _group_switch_after_merge(self, group: GroupRepo, facts) -> bool:
-        """"Then switch" in group mode: every project read again; the group still on
-        the branch the window saw and nothing uncommitted anywhere (a switch would
-        carry it), and the destination a branch every project has (it merged into it
-        there); else nothing is switched and the toast names why."""
-        await group.refresh()
-        members = [(m.label, m.repo.state) for m in group.members if m.repo.state is not None]
-        dirty = group_branches.uncommitted(members)
-        if group.branch != facts.on or dirty:
-            self.toast(f"Not switched: uncommitted changes in {summaries.join_names([label for label, _n in dirty])}"
-                       if dirty else f"Not switched: the group is no longer on {facts.on}")
-            return False
-        plan = group.switch_plan(facts.current)
-        blocked = [f"{label}: {step.problem}" for label, step in plan if step.problem]
-        if blocked or any(step.action not in (AlignAction.NOTHING, AlignAction.SWITCH) for _l, step in plan):
-            self.toast(f"Not switched to {facts.current}: " + ("; ".join(blocked) or "not a branch of every project"))
-            return False
-        return await self._group_switch(group, facts.current)
+            self._run(lambda: self._merge(facts.source, option.strategy, facts.current, message, shown))
 
     async def _merge(self, source: str, strategy: Strategy, branch: str | None, message: str = "",
                      shown: tuple[str, str] | None = None) -> bool:
-        """True when the merge went through (for the ticks that follow). `shown`:
+        """True when the merge went through. `shown`:
         (current branch's id, source's id) the window showed (Repo.merge `expected`)."""
         if not self.repo:
             self._branches_page.set_busy(False)

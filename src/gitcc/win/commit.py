@@ -24,7 +24,6 @@ from gitcc.widgets import background, dialogs, summaries
 from gitcc.widgets.action_gate import ActionKind
 from gitcc.widgets.confirm_dialog import show_summary
 from gitcc.widgets.confirm_text import commit_summary, group_commit_summary
-from gitcc.widgets.merge_steps import StepView
 from gitcc.widgets.ignore_dialog import (
     show_ignore_dialog,
     show_ignore_files_dialog,
@@ -38,48 +37,33 @@ class CommitMixin:
 
     # -- commit and undo ----------------------------------------------------------------
 
-    def _confirm_commit(self, message: str, amend: bool, then=None, fresh: bool = False,
-                        step: StepView | None = None) -> None:
+    def _confirm_commit(self, message: str, amend: bool) -> None:
         """"Commit n files": the summary first (owner, 2026-12-15; confirm_text.
         commit_summary): files by type, identity, message, what an amend replaces,
         sensitive files among every staged file. Group mode the same (owner,
         2026-12-16: the group gaps; confirm_text.group_commit_summary), every project
-        at once. `then`: runs after a commit that succeeded ("Merge…" window, "Then
-        commit" with "Then delete"); `fresh`: the status is read first (right after
-        a pack, the state may not show its staged files yet). `step`: "Then commit"
-        as a later step of a merge (merge_steps): skipped, the message goes to the
-        Workspace page's box and a toast says it, with a button to go there."""
+        at once."""
         if self._group is not None:
-            background.start(self._summarize_group_commit(self._group, message, then, fresh, step))
+            background.start(self._summarize_group_commit(self._group, message))
             return
         if self.repo is not None and self.repo.state is not None:
-            background.start(self._summarize_commit(self.repo, message, amend, then, fresh, step))
+            background.start(self._summarize_commit(self.repo, message, amend))
 
-    def _commit_step_skipped(self, message: str, step: StepView) -> None:
-        self._workspace_page.restore_message(message)
-        self.toast(step.skipped, "Workspace", "win.page::workspace")
-
-    async def _summarize_group_commit(self, group: GroupRepo, message: str, then=None, fresh: bool = False,
-                                      step: StepView | None = None) -> None:
+    async def _summarize_group_commit(self, group: GroupRepo, message: str) -> None:
         """The group commit's summary (§4.15: like one repository): files by type of
         every project, the group's branch and identity, each project's count, the
         sensitive files check on every staged file, the projects whose identity
         gitcc writes first (rule F, a warning here)."""
-        state = await group.refresh() if fresh else group.state
+        state = group.state
         if self._group is not group or state is None:
             return  # group mode changed meanwhile
         mismatched = tuple(group.identity_mismatches())
         summary = group_commit_summary(state, group.labels, message, config.current().sensitive_patterns(),
                                        list(mismatched), group.identity)
-        skipped = (lambda: self._commit_step_skipped(message, step)) if step is not None else None
         show_summary(self, summary,
-                     lambda: self._run(lambda: self._group_commit(group, message, confirmed=mismatched), then=then),
-                     on_cancel=skipped, step=step)
+                     lambda: self._run(lambda: self._group_commit(group, message, confirmed=mismatched)))
 
-    async def _summarize_commit(self, repo: Repo, message: str, amend: bool, then=None,
-                                fresh: bool = False, step: StepView | None = None) -> None:
-        if fresh:
-            await repo.refresh()
+    async def _summarize_commit(self, repo: Repo, message: str, amend: bool) -> None:
         last = None
         if amend:
             try:
@@ -90,12 +74,10 @@ class CommitMixin:
         if repo is not self.repo or repo.state is None:
             return  # another repository was opened meanwhile
         summary = commit_summary(repo.state, message, amend, last, config.current().sensitive_patterns())
-        skipped = (lambda: self._commit_step_skipped(message, step)) if step is not None else None
-        show_summary(self, summary, lambda: self._run(lambda: self._commit(message, amend), then=then),
-                     on_cancel=skipped, step=step)
+        show_summary(self, summary, lambda: self._run(lambda: self._commit(message, amend)))
 
     async def _commit(self, message: str, amend: bool) -> bool:
-        """True when the commit was made (for what follows it, `_run(then=)`)."""
+        """True when the commit was made."""
         if self._group is not None:
             return await self._group_commit(self._group, message)
         if not self.repo:

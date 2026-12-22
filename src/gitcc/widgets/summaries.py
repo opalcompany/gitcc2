@@ -718,7 +718,7 @@ def failure_title(argv: list[str]) -> str:
     return _FAILED.get(sub, f"git {sub} failed")
 
 
-REPOSITORY_PAGES = ("workspace", "push", "branches", "repository")
+REPOSITORY_PAGES = ("workspace", "push", "branches", "pipelines", "repository")
 
 
 def page_after_open(current: str | None) -> str:

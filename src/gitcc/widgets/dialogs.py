@@ -113,8 +113,8 @@ def note(text: str, warning: bool = False) -> Gtk.Widget:
 
 
 def step_notes(step: StepView) -> Gtk.Widget:
-    """A later step of a merge (merge_steps): what is done already, in the accent
-    color with its check mark, then why this step (the "Merge…" window and every
+    """One step of several (merge_steps.StepView, a pipeline's step): what is done
+    already, in the accent color with its check mark, then why this step (every
     dialog that `choose` shows with `step`)."""
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
     box.append(Gtk.Label(label=step.done, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
@@ -159,7 +159,7 @@ def choose(parent: Gtk.Widget, heading: str, body: str, actions: Sequence[Action
     `cancel_label` words Cancel as what it keeps ("Keep them off"). `wide`: the
     parts get layout.WIDE_DIALOG px (less in a narrow window), for long lines such
     as commits and commands (libadwaita 1.5 has no prefer-wide-layout).
-    `step`: a later step of a merge (merge_steps, owner 2026-12-16): "Step n of m"
+    `step`: one step of several (merge_steps, owner 2026-12-16): "Step n of m"
     as heading, the dialog's own heading opens the body, what is done comes first,
     Cancel reads "Skip this step" or "Stop here"."""
     if step is not None:

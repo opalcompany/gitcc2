@@ -28,7 +28,7 @@ from gitcc import config
 from gitcc.widgets import layout
 from gitcc.widgets.branch_css import BranchKind, rgb
 from gitcc.widgets.branch_style import BranchChip
-from gitcc.widgets.merge_choice import FROM, TO, Bead, Look, Mark, Picture, bars, lines, where
+from gitcc.widgets.merge_choice import FROM, TO, Bead, Look, Mark, Picture, bars, lines, new_on_top, where
 
 ROW = 30  # px per bead row; the labels have the same height, so rows line up
 LANE = 40  # px between the two columns when their names are not placed yet
@@ -154,21 +154,14 @@ class MergeDrawing(Gtk.Box):
     def _fill_lanes(self, picture: Picture) -> None:
         """The names over the columns, each under its word ("from", "to"): the branch
         you are on (`picture.here`) has the current branch's chip, the others their
-        own kind ("Then switch" drawn); a deleted source its words with the delete
-        icon, in the error color when commits are lost there."""
+        own kind."""
         self._lane_widgets = {}
         source, target = picture.lanes
-        lost = any(b.marks[FROM] is Mark.LOST for b in picture.beads)
         for lane, word, name in ((FROM, "from", source), (TO, "to", target)):
             column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             column.append(Gtk.Label(label=word, xalign=0, css_classes=["caption", "dim-label"]))
-            if lane == FROM and picture.gone:
-                widget = Gtk.Box(spacing=4, css_classes=["error"] if lost else ["dim-label"])
-                widget.append(Gtk.Image(icon_name="edit-delete-symbolic"))
-                widget.append(Gtk.Label(label=picture.gone))
-            else:
-                own = self._kind if lane == FROM else BranchKind.LOCAL
-                widget = BranchChip(name, BranchKind.CURRENT if picture.here == lane else own)
+            own = self._kind if lane == FROM else BranchKind.LOCAL
+            widget = BranchChip(name, BranchKind.CURRENT if picture.here == lane else own)
             column.append(widget)
             self._lane_widgets[lane] = widget
             self._lanes.append(column)
@@ -181,10 +174,8 @@ class MergeDrawing(Gtk.Box):
         label.update_property([Gtk.AccessibleProperty.LABEL], [f"{bead.title} ({place})" if place else bead.title])
         if bead.look in (Look.SHARED, Look.EARLIER):
             label.add_css_class("dim-label")
-        if bead.look in (Look.TIE, Look.PACK, Look.NEXT):
+        if bead.look in (Look.TIE, Look.PACK):
             label.add_css_class("caption-heading")
-        if bead.look is Look.NEXT:  # decided later: dimmed, as its hollow bead
-            label.add_css_class("dim-label")
         if bead.lost:
             attrs = Pango.AttrList()
             attrs.insert(Pango.attr_strikethrough_new(True))
@@ -246,7 +237,7 @@ class MergeDrawing(Gtk.Box):
             return colors["lost"]
         if bead.look in (Look.THEIRS, Look.PACK):
             return colors["from"]
-        if bead.look in (Look.YOURS, Look.TIE, Look.NEXT):
+        if bead.look in (Look.YOURS, Look.TIE):
             return colors["to"]
         return colors["shared"]
 
@@ -314,15 +305,6 @@ class MergeDrawing(Gtk.Box):
                 cr.set_source_rgba(*half)
                 cr.fill()
             return
-        if bead.look is Look.NEXT:  # hollow, dashed: a step decided in the next window
-            cr.arc(x, y, RADIUS, 0, 2 * math.pi)
-            cr.set_source_rgba(*color)
-            cr.set_dash([3, 2])
-            cr.set_line_width(2)
-            cr.stroke()
-            cr.set_dash([])
-            cr.set_line_width(2.5)
-            return
         cr.arc(x, y, RADIUS, 0, 2 * math.pi)
         if bead.look is Look.PACK:  # stripes of the commits it packs; outline dashed while a draft
             cr.save()
@@ -354,3 +336,65 @@ class MergeDrawing(Gtk.Box):
             cr.line_to(x + RADIUS + 3, y - RADIUS - 3)
             cr.stroke()
             cr.set_line_width(2.5)
+
+
+FADE_MS = 200  # "After" cross-fades when it changes (none without animations)
+
+
+class MergePictures(Gtk.Box):
+    """"Now → After": the two pictures side by side, the same commits on the same
+    line (titles and the columns' names as high as each other's, "Now" moved down
+    by the new commits on top of "After"), pointing at a commit in one lights it up
+    in the other (owner, 2026-12-16). The "Merge…" window and a pipeline's merge
+    block (M37 S3b) show the same pair."""
+
+    __gtype_name__ = "GitccMergePictures"
+
+    def __init__(self, source_kind: BranchKind, target_kind: BranchKind = BranchKind.CURRENT,
+                 placeholder: str = "Choose what should happen to see the result."):
+        super().__init__(spacing=layout.GAP, hexpand=True)
+        self._now = MergeDrawing(source_kind, target_kind)
+        self._after_a, self._after_b = MergeDrawing(source_kind, target_kind), MergeDrawing(source_kind, target_kind)
+        self._now_picture: Picture | None = None
+        self._shown = "a"
+        self._after = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE,
+                                transition_duration=FADE_MS, hexpand=True, vhomogeneous=False,
+                                interpolate_size=True)
+        self._after.add_named(self._after_a, "a")
+        self._after.add_named(self._after_b, "b")
+        self._after.add_named(Gtk.Label(label=placeholder, wrap=True, css_classes=["dim-label"],
+                                        valign=Gtk.Align.START, xalign=0), "none")
+        # The titles and the columns' names as high as each other's, so that the rows
+        # start at the same height and the same commits sit on the same line.
+        self._header_groups = (Gtk.SizeGroup(mode=Gtk.SizeGroupMode.VERTICAL),
+                               Gtk.SizeGroup(mode=Gtk.SizeGroupMode.VERTICAL))
+        for drawing in (self._now, self._after_a, self._after_b):
+            for group, widget in zip(self._header_groups, drawing.header):
+                group.add_widget(widget)
+            drawing.connect("hovered", lambda _d, keys: self._light(keys))
+        self.append(self._now)
+        self.append(Gtk.Label(label="→", valign=Gtk.Align.START, margin_top=layout.GAP,
+                              css_classes=["title-2", "dim-label"]))
+        self.append(self._after)
+
+    def show_now(self, picture: Picture | None) -> None:
+        self._now_picture = picture
+        self._now.set_picture(picture)
+
+    def show_after(self, picture: Picture | None) -> None:
+        """The result; None: the placeholder. The hidden one gets the new picture,
+        then fades in."""
+        if picture is None:
+            self._after.set_visible_child_name("none")
+            self._now.set_offset(0)
+            return
+        self._shown = "b" if self._shown == "a" else "a"
+        (self._after_a if self._shown == "a" else self._after_b).set_picture(picture)
+        self._after.set_visible_child_name(self._shown)
+        # "Now" moves down by the new commits on top of "After": the same commits on
+        # the same line (owner, 2026-12-16).
+        self._now.set_offset(new_on_top(self._now_picture, picture))
+
+    def _light(self, keys) -> None:
+        for drawing in (self._now, self._after_a, self._after_b):
+            drawing.light_up(keys)

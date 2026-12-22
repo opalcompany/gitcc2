@@ -385,15 +385,17 @@ def test_file_panel_is_the_one_copy():
 def test_workspace_is_one_page_for_every_file():
     """M27 (owner, 2026-12-13): the Commit and Files pages are one, Workspace; no
     page is left behind that a shortcut or a "Show in…" could still open. The
-    switcher is Workspace · Push · Branches · Repository · Init on Alt+1…5 (M35);
+    switcher is Workspace · Push · Branches · Pipelines · Repository · Init on
+    Alt+1…6 (M35, M37);
     every "Show in Workspace" lands there with the file revealed; Deleted earlier
     is a box of its filters; "Show history" opens the History tab, never another
     page."""
     from gitcc import shortcuts
     root = Path(__file__).resolve().parent.parent / "src" / "gitcc"
     accels = shortcuts.accelerators()
-    assert [accels[f"win.page::{p}"] for p in ("workspace", "push", "branches", "repository", "init")] == [
-        ["<Alt>1"], ["<Alt>2"], ["<Alt>3"], ["<Alt>4"], ["<Alt>5"]]
+    assert [accels[f"win.page::{p}"] for p in ("workspace", "push", "branches", "pipelines", "repository",
+                                               "init")] == [
+        ["<Alt>1"], ["<Alt>2"], ["<Alt>3"], ["<Alt>4"], ["<Alt>5"], ["<Alt>6"]]
     assert "win.page::commit" not in accels and "win.page::files" not in accels
     every = "\n".join(p.read_text(encoding="utf-8") for p in root.rglob("*.py"))
     for old in ('set_visible_child_name("commit")', 'set_visible_child_name("files")', "_files_page",

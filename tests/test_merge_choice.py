@@ -20,8 +20,6 @@ from gitcc.widgets.merge_choice import (
     FROM,
     TO,
     Mark,
-    Then,
-    Tick,
     after_picture,
     GROUP_FORK,
     bars,
@@ -303,28 +301,27 @@ def _source(name: str) -> str:
 def test_merge_window_shows_pills_and_a_table_per_branch():
     """M33 (owner, 2026-12-16): "In practice" is the summary pills (each with its
     tone's icon; only warnings and errors colored, a dry run never success green)
-    and a table with one row per branch (chip, Commits, Push, Afterwards); lost
-    commits struck through and said; a message field where a commit is made here,
-    one per choice so what is typed stays; the ticks only report what opens
-    afterwards; the command folded."""
+    and a table with one row per branch (chip, Commits, Push; M37 S6: no
+    Afterwards column); lost commits struck through and said; a message field
+    where a commit is made here, one per choice so what is typed stays; the
+    command folded."""
     window = _source("merge_window.py")
     assert 'pill.append(Gtk.Image(icon_name=tone.value))' in window
     assert 'Tone.OK: ()' in window and '"success"' not in window
-    assert 'COLUMNS = ("Commits", "Push", "Afterwards")' in window
+    assert 'COLUMNS = ("Commits", "Push")' in window
     assert "for index, row in enumerate(rows, start=1):" in window
     assert "Pango.attr_strikethrough_new(True)" in window and '[f"{row.commits} (lost)"]' in window
     assert "commits.append(self._message_field(option.choice, row.message))" in window
     assert "frame = self._message_frames.get(choice)" in window
-    assert "def then(self) -> frozenset[Then]:" in window
     assert 'Gtk.Expander(label="Command" if len(commands) == 1' in window
     css = (SRC / "widgets" / "branch_css.py").read_text(encoding="utf-8")
     assert ".gitcc-pill.error {" in css and ".gitcc-merge-table {" in css
-    # The three columns share the room (owner, 2026-12-16: Commits took it all):
+    # The columns share the room (owner, 2026-12-16: Commits took it all):
     # every cell expands, every text wraps at the same width.
     table = window[window.index("def _table("):]
-    table = table[:table.index("def _set_tone(")]  # _table and _then_tick
-    assert table.count("max_width_chars=CELL_CHARS") == 5  # commits, note, push, tick, its reason
-    assert table.count("hexpand=True") >= 4  # commits box, push, "—", tick
+    table = table[:table.index("def _set_tone(")]
+    assert table.count("max_width_chars=CELL_CHARS") == 3  # commits, note, push
+    assert table.count("hexpand=True") >= 2  # commits box, push
 
 
 def test_summary_pills_say_conflicts_protection_and_losses_with_a_tone():
@@ -369,8 +366,8 @@ def test_table_has_one_row_per_branch_with_what_each_gets():
 def test_messages_are_editable_where_a_commit_is_made_here():
     """The merge commit's message is prefilled with git's own and editable; a pack
     has its message in the window too: into a branch you are not on it is the new
-    commit's, into the current branch it goes to Workspace and to "Then commit"
-    (owner, 2026-12-16), as the note says."""
+    commit's, into the current branch it goes to Workspace, where it is
+    committed, as the note says."""
     from gitcc.widgets.merge_choice import table_rows
 
     m = merge_input(comparison(("t1",), ("y1",)), preview())
@@ -378,7 +375,7 @@ def test_messages_are_editable_where_a_commit_is_made_here():
     assert tie.message == "Merge remote-tracking branch 'origin/develop' into develop"
     pack = table_rows(m, by_choice(m)[Choice.PACK])[1]
     assert pack.message == "Commit t1"  # the one commit's message (owner, 2026-12-21)
-    assert "Workspace" in pack.note and "Then commit" in pack.note
+    assert "Workspace" in pack.note and "Then" not in pack.note
     away = elsewhere(comparison(("t1",), ("y1",)), preview())
     assert table_rows(away, by_choice(away)[Choice.PACK])[1].message == "Commit t1"
     assert table_rows(m, by_choice(m)[Choice.FORWARD])[1].message is None
@@ -387,175 +384,32 @@ def test_messages_are_editable_where_a_commit_is_made_here():
 def test_push_cell_counts_only_when_exact_and_never_pushes():
     """The push cell counts what is left to push only when the source is the
     selected remote branch; otherwise the Push page counts; a destination you are
-    not on cannot be pushed (switch first). The tick only opens the Push page, and
-    is not offered when there is nothing to push; for a destination you are not on
-    it needs "Then switch" (only the branch you are on is pushed)."""
-    from gitcc.widgets.merge_choice import Then, table_rows
+    not on cannot be pushed (switch first). Only words: the window pushes nothing."""
+    from gitcc.widgets.merge_choice import table_rows
 
     m = merge_input(comparison(("t1",), ("y1",)), preview(), compare_ref="origin/develop")
     tie = table_rows(m, by_choice(m)[Choice.TIE])[1]
-    assert tie.push == "↑ 2 to origin/develop" and [t.then for t in tie.ticks] == [Then.PUSH_PAGE]
+    assert tie.push == "↑ 2 to origin/develop"
     forward = merge_input(comparison(("t1",)), compare_ref="origin/develop")
     row = table_rows(forward, by_choice(forward)[Choice.FORWARD])[1]
-    assert row.push == "In step with origin/develop: nothing to push" and row.ticks == ()
+    assert row.push == "In step with origin/develop: nothing to push"
     other = merge_input(comparison(("t1",), ("y1",)), preview())
     assert table_rows(other, by_choice(other)[Choice.TIE])[1].push == "Counted on the Push page"
     away = elsewhere(comparison(("t1",), ("y1",)), preview())
     row = table_rows(away, by_choice(away)[Choice.TIE])[1]
     assert "switch to develop first" in row.push
-    assert row.tick(Then.PUSH_PAGE).needs is Then.SWITCH and "Then switch to develop" in row.tick(Then.PUSH_PAGE).needs_why
 
 
-def test_delete_source_offered_for_a_local_source_never_with_the_overwrite():
-    """"Then delete <source>…" for a local source, never with the overwrite or for
-    a remote branch ("—": a remote branch goes only with its local one); it only
-    opens the usual Delete dialog afterwards."""
-    from gitcc.widgets.merge_choice import Then, table_rows
-
-    local = merge_input(comparison(("t1",), ("y1",)), preview(), kind=BranchKind.LOCAL)
-    source = table_rows(local, by_choice(local)[Choice.TIE])[0]
-    assert source.ticks == (Tick(Then.DELETE_SOURCE, "Then delete origin/develop…"),)
-    assert table_rows(local, by_choice(local)[Choice.OVERWRITE])[0].ticks == ()
-    remote = merge_input(comparison(("t1",), ("y1",)), preview())
-    assert table_rows(remote, by_choice(remote)[Choice.TIE])[0].ticks == ()
-    away = replace(local, on="feature", target_oid="d" * 40)
-    tick = table_rows(away, by_choice(away)[Choice.PACK])[0].tick(Then.DELETE_SOURCE)
-    assert tick.why_not is None and tick.needs is None  # committed at once
-
-
-def test_delete_source_greyed_with_its_reason():
-    """Owner, 2026-12-16: a tick that cannot be offered is shown grey with why,
-    never hidden: a protected source; after a pack into the current branch the
-    delete waits for "Then commit" (only staged until then: the source would go
-    before its changes are committed)."""
-    from gitcc.widgets.merge_choice import Then, table_rows
-
-    protected = merge_input(comparison(("t1",), ("y1",)), preview(), kind=BranchKind.LOCAL, source_protected=True)
-    tick = table_rows(protected, by_choice(protected)[Choice.TIE])[0].tick(Then.DELETE_SOURCE)
-    assert "protected branch" in tick.why_not and tick.label == "Then delete origin/develop…"
-    local = merge_input(comparison(("t1",), ("y1",)), preview(), kind=BranchKind.LOCAL)
-    staged = table_rows(local, by_choice(local)[Choice.PACK])[0].tick(Then.DELETE_SOURCE)
-    assert staged.why_not is None and staged.needs is Then.COMMIT and "only staged" in staged.needs_why
-
-
-def test_pack_into_the_current_branch_offers_then_commit():
-    """Owner, 2026-12-16: a pack into the branch you are on can be committed at
-    once with the window's message ("Then commit", through the commit summary);
-    no Push page tick there (the commit opens it when there is something to push);
-    the delete runs only with the commit ticked (offered() drops it otherwise)."""
-    from gitcc.widgets.merge_choice import Then, offered, table_rows
-
-    m = merge_input(comparison(("t1",), ("y1",)), preview(), kind=BranchKind.LOCAL)
-    rows = table_rows(m, by_choice(m)[Choice.PACK])
-    assert [t.then for t in rows[1].ticks] == [Then.COMMIT]
-    assert offered(rows, {Then.DELETE_SOURCE}) == frozenset()
-    assert offered(rows, {Then.DELETE_SOURCE, Then.COMMIT}) == {Then.DELETE_SOURCE, Then.COMMIT}
-    group = replace(m, group=GroupFacts(2, (), ("app", "lib"), ()))
-    assert table_rows(group, by_choice(group)[Choice.PACK])[1].ticks[0].label == "Then commit in every project"
-
-
-def test_merge_elsewhere_offers_then_switch():
-    """Owner, 2026-12-16: after merging into a branch you are not on, "Then switch
-    to <it>", and the Push page after it; grey with why with uncommitted changes
-    (a switch would carry them). Group mode offers it too since 2026-12-16 (every
-    project switches, all or nothing)."""
-    from gitcc.widgets.merge_choice import Then, offered, table_rows
-
-    away = elsewhere(comparison(("t1",), ("y1",)), preview())
-    rows = table_rows(away, by_choice(away)[Choice.TIE])
-    assert [t.then for t in rows[1].ticks] == [Then.SWITCH, Then.PUSH_PAGE]
-    assert rows[1].tick(Then.SWITCH).label == "Then switch to develop" and rows[1].tick(Then.SWITCH).why_not is None
-    assert offered(rows, {Then.PUSH_PAGE}) == frozenset()
-    assert offered(rows, {Then.PUSH_PAGE, Then.SWITCH}) == {Then.PUSH_PAGE, Then.SWITCH}
-    dirty = replace(away, dirty=1)
-    tick = table_rows(dirty, by_choice(dirty)[Choice.TIE])[1].tick(Then.SWITCH)
-    assert "uncommitted changes in 1 file" in tick.why_not
-    assert offered(table_rows(dirty, by_choice(dirty)[Choice.TIE]), {Then.SWITCH}) == frozenset()
-    group = replace(away, group=GroupFacts(2, (), ("app", "lib"), ()))
-    assert table_rows(group, by_choice(group)[Choice.TIE])[1].tick(Then.SWITCH).why_not is None
-    dirty_group = replace(group, dirty=3)
-    assert "uncommitted changes in 3 files" in table_rows(
-        dirty_group, by_choice(dirty_group)[Choice.TIE])[1].tick(Then.SWITCH).why_not
-
-
-def test_squash_from_the_branch_you_are_on_offers_switch_and_delete():
-    """The owner's case (2026-12-16): on develop_local, pack it into develop (not
-    checked out). develop_local cannot be deleted while you are on it, so the tick
-    switches to develop first, then opens Delete branch…; with uncommitted changes
-    it is grey and says why (switching would carry them to develop); in group mode
-    grey too (switch from the bar)."""
-    from gitcc.widgets.merge_choice import Then, table_rows
-
-    m = replace(merge_input(comparison(("t1",), ("y1",)), preview(), kind=BranchKind.LOCAL),
-                source="develop_local", on="develop_local", target_oid="d" * 40)
-    tick = table_rows(m, by_choice(m)[Choice.PACK])[0].tick(Then.SWITCH_AND_DELETE)
-    assert tick.why_not is None and tick.label == "Then switch to develop and delete develop_local…"
-    dirty = replace(m, dirty=2)
-    grey = table_rows(dirty, by_choice(dirty)[Choice.PACK])[0].tick(Then.SWITCH_AND_DELETE)
-    assert "uncommitted changes in 2 files" in grey.why_not and grey.label == tick.label  # the same tick, grey
-    guarded = replace(m, source_protected=True)
-    assert "protected branch" in table_rows(guarded, by_choice(guarded)[Choice.PACK])[0].tick(
-        Then.SWITCH_AND_DELETE).why_not
-
-
-def test_window_shows_a_grey_tick_with_its_reason():
-    """The grey tick is insensitive, with its reason as a caption under it and as
-    tooltip; one that needs another is grey with why until that one is on; "—"
-    only when nothing applies; the window reports only what offered() keeps."""
-    window = _source("merge_window.py")
-    tick = window[window.index("def _then_tick("):window.index("def _set_tone(")]
-    assert "button.set_sensitive(False)" in tick and "button.set_tooltip_text(tick.why_not)" in tick
-    assert "reason.set_label(tick.why_not)" in tick
-    assert "why = tick.blocked(on - {tick.then})" in tick
-    assert "button.set_sensitive(why is None)" in tick and 'reason.set_label(why or "")' in tick
-    assert "if not row.ticks:" in window
-    assert "return offered(table_rows(self._input, option), {t for t, on in self._then.items() if on})" in window
-
-
-def test_then_ticks_only_open_their_own_dialogs_after_success():
-    """The "Afterwards" ticks run only after the merge fully succeeded (the
-    merge returns True; conflicts, refusals and errors do not), once the
-    one-action gate is free; the Push page is only opened and the source goes
-    only through the usual Delete branch… dialog: the window never pushes or
-    deletes by itself."""
-    chosen = method_body("_on_merge_chosen")
-    assert "after = (lambda: self._after_merge(facts, option, then, message)) if then else None" in chosen
-    # One step after the other (merge_steps, owner 2026-12-16), each only after the
-    # one before went through.
-    step = method_body("_merge_step")
-    assert 'self._stack.set_visible_child_name("push")' in step
-    assert "self._run(self._confirm_delete_branch(facts.source, view, after=next_step))" in step
-    assert "self._run(self._switch_after_merge(facts), then=next_step)" in step
-    assert "push(" not in step and "delete_branch(" not in step.replace("_confirm_delete_branch(", "")
-    # "Then commit": the usual summary, with the status read first; what follows
-    # only after the commit succeeded.
-    assert "self._confirm_commit(message, False, then=next_step, fresh=True, step=view)" in step
-    # Switch first: uncommitted changes looked at again right before (a switch
-    # would carry them); what follows only when it switched.
-    both = method_body("_switch_after_merge")
-    assert "state = await repo.refresh()" in both
-    assert 'if (state.head.head or "a detached HEAD") != facts.on or dirty:' in both
-    assert "return False" in both and both.rstrip().endswith("return True")
-    assert "delete_branch(" not in both.replace("_confirm_delete_branch(", "")
-
-
-def test_then_commit_puts_the_message_in_workspace_and_commits_through_the_summary():
+def test_a_pack_puts_the_message_in_workspace():
     """A pack into the current branch: the window's message goes to Workspace
-    (never over the user's own text); "Then commit" goes through the commit
-    summary, and what follows runs only when the commit returned True."""
+    (never over the user's own text), where the user commits it; the window
+    itself commits nothing (M37 S6: "Then commit" went; a pipeline's Commit step
+    does it)."""
     assert "self._workspace_page.restore_message(message)" in method_body("_merge")
     assert "self._workspace_page.restore_message(message)" in method_body("_group_merge")
-    summarize = method_body("_summarize_commit")
-    assert "if fresh:" in summarize and "await repo.refresh()" in summarize
-    assert "lambda: self._run(lambda: self._commit(message, amend), then=then)" in summarize
-    commit = method_body("_commit")
-    assert "return True" in commit and "return False" in commit
-    assert "return True" in method_body("_group_commit") and "return False" in method_body("_group_commit")
     merge = method_body("_merge")
     assert "return False" in merge and "return True" in merge
-    done = method_body("_task_done")
-    assert "if then is not None and task.result():" in done
-    assert done.index("self._end_action(kind, failed)") < done.index("then()")
+    assert "self._commit(" not in merge and "_confirm_commit(" not in merge
 
 
 def test_no_row_activated_handler_re_emits_activate():
@@ -571,8 +425,8 @@ def test_no_row_activated_handler_re_emits_activate():
 
 
 def test_merge_drawing_lanes_sit_under_their_names():
-    """Each column's beads are drawn under the middle of its name (the branch chip,
-    or "<from> deleted"), read from where GTK placed it, never at a fixed distance
+    """Each column's beads are drawn under the middle of its name (the branch
+    chip), read from where GTK placed it, never at a fixed distance
     that leaves them beside the names (owner, 2026-12-16); the drawing widens to
     hold them. From on the left, to on the right, each under its word."""
     drawing = _source("merge_drawing.py")
@@ -650,7 +504,7 @@ def test_every_row_says_its_columns_in_words():
 def test_now_moves_down_by_the_new_commits_of_after():
     """Owner, 2026-12-16: the same commits on the same line in both pictures. "Now"
     leaves as many empty rows on top as "After" has new commits there (a merge
-    commit 1, a pack 1, a pack with a merge back 2, a fast-forward 0); below them
+    commit 1, a pack 1, a fast-forward 0); below them
     both pictures list the same commits in the same order."""
     from gitcc.widgets.merge_choice import new_on_top
 
@@ -658,7 +512,6 @@ def test_now_moves_down_by_the_new_commits_of_after():
     now = now_picture(m)
     assert new_on_top(now, after_picture(m, Choice.TIE)) == 1
     assert new_on_top(now, after_picture(m, Choice.PACK)) == 1
-    assert new_on_top(now, after_picture(m, Choice.PACK, frozenset({Then.BRING_BACK}))) == 2
     assert new_on_top(now, after_picture(m, Choice.OVERWRITE)) == 0
     for choice in Choice:
         after = after_picture(m, choice)
@@ -671,12 +524,16 @@ def test_window_lines_up_now_and_after():
     """The window moves "Now" down by new_on_top whenever "After" changes (back to
     0 without a choice); the titles and the columns' names share their heights
     (vertical size groups), so the rows start at the same height; the drawing
-    draws, labels and points at its rows below its empty rows."""
+    draws, labels and points at its rows below its empty rows. The pair is
+    merge_drawing.MergePictures since M37 S3b (shared with a pipeline's block)."""
     window = _source("merge_window.py")
-    assert "self._now.set_offset(new_on_top(self._now_picture, picture))" in window
-    assert "self._now.set_offset(0)" in window
-    assert "Gtk.SizeGroup(mode=Gtk.SizeGroupMode.VERTICAL)" in window and "drawing.header" in window
+    assert "self._pictures = MergePictures(kind, target)" in window
+    assert "self._pictures.show_after(None)" in window
     drawing = _source("merge_drawing.py")
+    pair = drawing[drawing.index("class MergePictures("):]
+    assert "self._now.set_offset(new_on_top(self._now_picture, picture))" in pair
+    assert "self._now.set_offset(0)" in pair
+    assert "Gtk.SizeGroup(mode=Gtk.SizeGroupMode.VERTICAL)" in pair and "drawing.header" in pair
     assert "self._space.set_size_request(-1, rows * ROW)" in drawing
     assert "row = int(y // ROW) - self._offset" in drawing
 
@@ -765,7 +622,7 @@ def test_group_view_and_window_use_the_same_window():
     assert "GroupFacts(len(group.members), ()," in view
     chosen = method_body("_on_merge_chosen")
     assert ("self._run(lambda: self._group_merge(group, facts.source, option.strategy, message,\n"
-            "                                                    facts.group.ids), then=after)") in chosen
+            "                                                    facts.group.ids))") in chosen
     assert "self._run(self._confirm_group_overwrite(facts.source))" in chosen
     assert "if (facts.group is not None) != (group is not None):" in chosen
     pull = method_body("_group_pull")
@@ -895,7 +752,7 @@ def test_merge_into_another_branch_runs_without_switching():
     empty."""
     chosen = method_body("_on_merge_chosen")
     assert "if facts.on is not None and group is None:" in chosen
-    assert "self._run(lambda: self._merge_into(facts, option.strategy, message), then=after)" in chosen
+    assert "self._run(lambda: self._merge_into(facts, option.strategy, message))" in chosen
     into = method_body("_merge_into")
     assert "repo.merge_into(facts.source, facts.current, strategy, facts.target_oid," in into
     assert "facts.comparison.tip, message or None)" in into
@@ -944,7 +801,7 @@ def test_group_view_merges_into_a_destination_without_switching():
     page = _source("branches_page.py")
     assert "group-switch-requested" not in page
     chosen = method_body("_on_merge_chosen")
-    assert "self._run(lambda: self._group_merge_into(group, facts, option.strategy, message), then=after)" in chosen
+    assert "self._run(lambda: self._group_merge_into(group, facts, option.strategy, message))" in chosen
     into = method_body("_group_merge_into")
     assert "group.merge_into(facts.source, facts.current, strategy, ids, message or None)" in into
 
@@ -964,7 +821,7 @@ def test_group_without_switching_says_all_or_nothing_and_uses_placeholders():
     assert tie.commands[1][2:6] == ("-p", "OLD", "-p", "SOURCE")
 
 
-# -- the "Afterwards" ticks drawn in "After" (owner, 2026-12-16) -----------------------
+# -- "After": only the merge itself (M37 S6, owner 2026-12-22) -------------------------
 
 def _owner_case(**kw) -> MergeInput:
     """On develop_local (a local branch, the source), merging into develop."""
@@ -974,84 +831,50 @@ def _owner_case(**kw) -> MergeInput:
 
 def test_after_draws_where_you_are():
     """The branch you are on has the current branch's chip: the destination when
-    you are on it or a switch is ticked; the source's column when you stay on it;
-    none when you are on a third branch. The title says the switch in words."""
+    you are on it; the source's column when you stay on it; none when you are on a
+    third branch. Protects against "After" moving you: a merge never switches."""
     assert after_picture(merge_input(), Choice.FORWARD).here == TO
     m = _owner_case()
     tie = after_picture(m, Choice.TIE)
     assert tie.here == FROM and tie.lanes == ("develop_local", "develop")
-    switched = after_picture(m, Choice.TIE, frozenset({Then.SWITCH}))
-    assert switched.here == TO and switched.title.endswith(" · then you are on develop")
     assert after_picture(elsewhere(), Choice.TIE).here is None
     assert now_picture(m).here == FROM and now_picture(merge_input()).here == TO
 
 
-def test_after_draws_the_delete_and_its_losses():
-    """A delete names the from column "<from> deleted" and empties it: after a
-    pack the source's commits are on no branch, drawn lost (struck through, red)
-    before the dialog asks; after a tie they stay in the destination, nothing
-    lost; the shared history stays in the destination only."""
+def test_after_a_pack_keeps_the_source_commits():
+    """A pack leaves the source's commits where they are (nothing lost, nothing
+    deleted: what follows a merge is a pipeline's step now) and the shared
+    history in both columns; no bead for a step decided later."""
     m = _owner_case()
     t1 = commit("t1", 0).oid
-    pack = after_picture(m, Choice.PACK, frozenset({Then.SWITCH_AND_DELETE}))
-    assert pack.gone == "develop_local deleted: its commits on no branch"
-    assert {b.key: b for b in pack.beads}[t1].marks == (LOST, NO)
-    assert {b.key: b for b in pack.beads}[BASE.oid].marks == (NO, HAS)
-    assert "then develop_local deleted" in pack.title and pack.here == TO
-    tie = after_picture(m, Choice.TIE, frozenset({Then.SWITCH_AND_DELETE}))
-    assert tie.gone == "develop_local deleted" and not any(b.lost for b in tie.beads)
-    assert {b.key: b for b in tie.beads}[t1].marks == (NO, HAS)
-    plain = after_picture(m, Choice.PACK)
-    assert plain.gone == "" and {b.key: b for b in plain.beads}[t1].marks == (HAS, NO)
+    pack = after_picture(m, Choice.PACK)
+    assert {b.key: b for b in pack.beads}[t1].marks == (HAS, NO)
+    assert {b.key: b for b in pack.beads}[BASE.oid].marks == (HAS, HAS)
+    assert not any(b.lost for b in pack.beads)
+    assert pack.beads[0].key == PACK_KEY and " · " not in pack.title
 
 
-def test_after_draws_the_merge_back_as_a_next_step():
-    """"Then merge back" adds a hollow bead on top of the from column, joined to
-    the source's commits by its dashed line, said as decided in the next window;
-    the source's commits stay (not lost)."""
-    from gitcc.widgets.merge_choice import BACK_KEY
-
-    picture = after_picture(_owner_case(), Choice.PACK, frozenset({Then.BRING_BACK}))
-    back = picture.beads[0]
-    assert back.key == BACK_KEY and back.look is Look.NEXT and back.marks == (HAS, NO)
-    assert "next window" in back.title and not any(b.lost for b in picture.beads)
-    first = next(line for line in lines(picture) if line.lane == FROM)
-    assert first.top == 0 and first.dashed
-
-
-def test_after_draws_the_pack_solid_once_committed():
+def test_after_draws_the_pack_dashed_while_its_message_is_to_write():
     """The pack commit's outline is dashed while its message is still to write
-    (staged only); solid with "Then commit", or when it is made at once with the
-    window's message (a destination you are not on)."""
+    (staged only, into the branch you are on: committed in Workspace); solid when
+    it is made at once with the window's message (a destination you are not on)."""
     here = merge_input(comparison(("t1",), ("y1",)), preview())
     assert after_picture(here, Choice.PACK).beads[0].draft
-    committed = after_picture(here, Choice.PACK, frozenset({Then.COMMIT})).beads[0]
-    assert not committed.draft and "committed after the summary" in committed.title
     assert not after_picture(elsewhere(comparison(("t1",), ("y1",)), preview()), Choice.PACK).beads[0].draft
 
 
-def test_push_page_tick_is_not_drawn():
-    """Nothing is pushed by the window: "Then open the Push page" changes nothing
-    in the picture."""
-    m = merge_input(comparison(("t1",), ("y1",)), preview())
-    assert after_picture(m, Choice.TIE, frozenset({Then.PUSH_PAGE})) == after_picture(m, Choice.TIE)
-
-
-def test_window_redraws_after_when_a_tick_changes():
-    """The window draws the ticks that will run (offered()) and redraws "After"
-    when one changes; the drawing gives the current branch's chip to `here`, the
-    gone lane its words, the next step a hollow dashed bead, the pack a solid
-    outline once committed."""
+def test_window_redraws_after_for_the_choice():
+    """The window redraws "After" for the choice shown; the drawing gives the
+    current branch's chip to `here` and the pack a solid outline once committed."""
     window = _source("merge_window.py")
-    assert "picture = after_picture(self._input, self._choice, self.then)" in window
-    assert "target.set_picture(picture)" in window
-    toggled = window[window.index("def _on_tick_toggled("):window.index("def _update_needs(")]
-    assert "self._show_after()" in toggled
+    assert "self._pictures.show_after(after_picture(self._input, self._choice))" in window
+    pair = _source("merge_drawing.py")
+    pair = pair[pair.index("class MergePictures("):]
+    assert '(self._after_a if self._shown == "a" else self._after_b).set_picture(picture)' in pair
     drawing = _source("merge_drawing.py")
     assert "own = self._kind if lane == FROM else BranchKind.LOCAL" in drawing
     assert "BranchChip(name, BranchKind.CURRENT if picture.here == lane else own)" in drawing
-    assert "if lane == FROM and picture.gone:" in drawing and "Gtk.Label(label=picture.gone)" in drawing
-    assert "if bead.look is Look.NEXT:  # hollow, dashed" in drawing
+    assert "picture.gone" not in drawing and "Look.NEXT" not in drawing
     assert "cr.set_dash([3, 2] if bead.draft else [])" in drawing
     # Both columns drawn: a bar for a commit in both, each column's line, a bead per column.
     assert "for row in bars(picture):" in drawing and "for line in lines(picture):" in drawing

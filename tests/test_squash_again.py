@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from conftest import SRC, commit_file, git, method_body
+from conftest import commit_file, git
 from gitcc.git.models import BranchComparison, CompareCommit
 from gitcc.git.repo import Repo
 from gitcc.git.runner import GitRunner
@@ -16,7 +16,6 @@ from gitcc.widgets.branch_css import BranchKind
 from gitcc.widgets.merge_choice import (
     Choice,
     MergeInput,
-    Then,
     group_view,
     options,
     pack_message,
@@ -138,51 +137,6 @@ def test_pack_counts_and_message_only_the_new_work():
     result = practice(m, _pack(m))
     assert any(line.startswith("Not counted: 4 earlier commits of develop_local") for line in result.lines)
     assert ("Earlier, not counted (4)", tuple(f"{str(n) * 7} Work {n}" for n in range(4, 0, -1))) in result.lists
-
-
-def test_merge_back_tick_after_a_pack_never_with_delete():
-    """After a pack of a local branch, "Then merge develop back into
-    develop_local…" (it opens the Merge… window again for that pair); ticking it
-    greys the delete and the other way round; after a pack into the branch you
-    are on it needs "Then commit"; group mode offers it too since 2026-12-16 (the
-    group's Merge… window for that pair)."""
-    from dataclasses import replace
-    from gitcc.widgets.merge_choice import GroupFacts, offered
-
-    m = _input()
-    source = table_rows(m, _pack(m))[0]
-    back = source.tick(Then.BRING_BACK)
-    assert back.label == "Then merge develop back into develop_local…" and back.why_not is None
-    assert back.blocked({Then.SWITCH_AND_DELETE}) == "Not together with deleting develop_local."
-    assert source.tick(Then.SWITCH_AND_DELETE).blocked({Then.BRING_BACK}) == \
-        "Not together with merging develop back."
-    rows = table_rows(m, _pack(m))
-    assert offered(rows, {Then.BRING_BACK}) == {Then.BRING_BACK}
-    assert offered(rows, {Then.BRING_BACK, Then.SWITCH_AND_DELETE}) == frozenset()
-
-    here = _input(on=None)
-    tick = table_rows(here, _pack(here))[0].tick(Then.BRING_BACK)
-    assert tick.needs is Then.COMMIT
-    group = replace(m, group=GroupFacts(2, (), ("app", "lib"), ()))
-    assert table_rows(group, _pack(group))[0].tick(Then.BRING_BACK).why_not is None
-    tie = next(o for o in options(m) if o.choice is Choice.TIE)
-    assert table_rows(m, tie)[0].tick(Then.BRING_BACK) is None  # only after a pack
-
-
-def test_merge_back_only_opens_the_merge_window_for_that_pair():
-    """"Then merge … back" runs nothing by itself: after the pack (and after the
-    commit, or the switch, when those are ticked) the Branches page shows the
-    destination on the left and the packed branch as the destination, and its
-    Merge… window opens (dry run, summary, the user's choice)."""
-    bring = method_body("_bring_back")
-    assert "self._branches_page.show_merge(packed_into, source)" in bring
-    assert "self._open_merge_window(step, on_skip)" in bring and "merge(" not in bring.replace(
-        "show_merge(", "").replace("_open_merge_window(", "")
-    # After the commit or the switch: one step after the other (merge_steps).
-    assert "self._bring_back(facts.current, facts.source, view)" in method_body("_merge_step")
-    page = (SRC / "widgets" / "branches_page.py").read_text(encoding="utf-8")
-    assert "def show_merge(self, source: str, destination: str | None = None) -> None:" in page
-    assert "self._choose_destination(destination)" in page
 
 
 def test_group_view_keeps_each_projects_earlier_commits():

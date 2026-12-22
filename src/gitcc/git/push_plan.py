@@ -248,6 +248,42 @@ _BLOCKING = {
 }
 
 
+def plan_branch_push(state: RepoState | None, local: str, remote: str, remote_branch: str,
+                     behind: int = 0) -> PushPlan:
+    """A push of any local branch, the current one or not, to `remote_branch` on
+    `remote` (a pipeline's Push step, M37: the remote and its branch chosen in the
+    block, not the bar's selection). The same rules as plan_push: refused while an
+    operation is in progress or for a blocked transport, every push URL listed,
+    `-u` only when the branch has no upstream and the names match; `behind`
+    (commits of the remote branch the local one lacks) is read by the caller.
+    Refused too when the branch or the remote does not exist."""
+    if state is None:
+        return PushPlan(blocked="No repository open.")
+    branch = next((b for b in state.local_branches if b.name == local), None)
+    if branch is None:
+        return PushPlan(local=local, blocked=f"There is no local branch {local}.")
+    if state.operation in _BLOCKING:
+        return PushPlan(local=local, blocked=_BLOCKING[state.operation])
+    info = state.remote(remote)
+    if info is None:
+        return PushPlan(local=local, blocked=f"There is no remote {remote}.")
+    target = f"{remote}/{remote_branch}"
+    exists = any(b.remote == remote and b.branch == remote_branch for b in state.remote_branches)
+    urls = info.push_urls or ((info.fetch_url,) if info.fetch_url else ())
+    return PushPlan(
+        blocked=_blocked_by_protocol(urls),
+        local=local,
+        remote=remote,
+        remote_branch=remote_branch,
+        exists=exists,
+        tracked=branch.upstream == target,
+        set_upstream=branch.upstream is None and remote_branch == local,
+        upstream=branch.upstream,
+        urls=tuple(redact(u) for u in urls),
+        behind=behind if exists else 0,
+    )
+
+
 def plan_push(state: RepoState | None, prefer_remote: str | None = None) -> PushPlan:
     """`prefer_remote`: push to that remote instead of the selected remote branch
     (used right after creating a bare repository and adding it as a remote)."""

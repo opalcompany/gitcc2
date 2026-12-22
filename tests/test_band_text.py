@@ -207,7 +207,8 @@ def test_workspace_has_no_header_and_loses_nothing():
     window = (SRC / "window.py").read_text(encoding="utf-8")
     assert "a commit will not be on " in window and "any branch. Switch to a branch to commit" in window
     group_mode = (SRC / "win" / "group_mode.py").read_text(encoding="utf-8")
-    assert "for page in (self._push_page, self._branches_page, self._repository_page):" in group_mode
+    assert ("for page in (self._push_page, self._branches_page, self._repository_page, self._pipelines_page):"
+            in group_mode)
 
 
 def test_group_band_names_the_projects_in_its_warning():

@@ -246,6 +246,10 @@ SCHEMA: dict[str, tuple[Any, Check]] = {
     "colors.diff.added.dark": ("#33d17a", _color),
     "colors.diff.removed.light": ("#e01b24", _color),
     "colors.diff.removed.dark": ("#ff7b63", _color),
+    # The board behind the Pipelines page's overview cards (owner, 2026-12-22:
+    # "a different background, black I'd suggest"); the cards are opaque on it.
+    "colors.pipelines.board.light": ("#1e1e1e", _color),
+    "colors.pipelines.board.dark": ("#000000", _color),
     GROUP_PALETTE_KEY: (DEFAULT_GROUP_PALETTE, _palette_check),
     "sidebar.width": (420, _integer_range(220, 600)),
     "fetch.warning_hours": (24, _integer(1)),
@@ -259,6 +263,8 @@ SCHEMA: dict[str, tuple[Any, Check]] = {
     "repositories.default_branch": ("main", _branch_name),
     "repositories.default_remote": ("origin", _remote_name),
     "repositories.idle_days": (90, _integer(1)),  # Repository page (M35, owner 2026-12-19)
+    # A pipeline's Push step compares with an older fetch: fetch again first (M37).
+    "pipelines.fetch_max_minutes": (15, _integer(1)),
     "safety.stale_lock_minutes": (10, _integer(0)),
     "safety.warn_sensitive": (True, _boolean),
     "safety.sensitive_patterns": ([
@@ -353,6 +359,10 @@ ahead  = { light = "#e66100", dark = "#ffa348" }
 added   = { light = "#2ec27e", dark = "#33d17a" }
 removed = { light = "#e01b24", dark = "#ff7b63" }
 
+# The overview of the Pipelines page: the board behind its cards.
+[colors.pipelines]
+board = { light = "#1e1e1e", dark = "#000000" }
+
 # Palette for repository groups: name = color of the dot.
 # Groups refer to these names; add, remove or recolor entries freely.
 [colors.groups]
@@ -388,6 +398,9 @@ projects_folder = "~/Projects"  # default folder for Clone and New repository
 default_branch  = "main"        # used when git's init.defaultBranch is unset
 default_remote  = "origin"
 idle_days       = 90            # Repository page: a branch without commits for longer is "idle"
+
+[pipelines]
+fetch_max_minutes = 15    # a Push step compared with an older fetch asks to fetch again first
 
 [safety]
 stale_lock_minutes = 10   # when to mention that a lock file may be left over

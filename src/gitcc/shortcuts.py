@@ -31,8 +31,9 @@ SHORTCUTS: tuple[Shortcut, ...] = (
     Shortcut("Pages", "Workspace", ("<Alt>1",), "win.page::workspace"),
     Shortcut("Pages", "Push", ("<Alt>2",), "win.page::push"),
     Shortcut("Pages", "Branches", ("<Alt>3",), "win.page::branches"),
-    Shortcut("Pages", "Repository", ("<Alt>4",), "win.page::repository"),
-    Shortcut("Pages", "Init", ("<Alt>5",), "win.page::init"),
+    Shortcut("Pages", "Pipelines", ("<Alt>4",), "win.page::pipelines"),
+    Shortcut("Pages", "Repository", ("<Alt>5",), "win.page::repository"),
+    Shortcut("Pages", "Init", ("<Alt>6",), "win.page::init"),
     # The panel with the focus (owner, 2026-12-19; widgets/zoom.KEYS, zoom_control).
     Shortcut("Panels", "Larger text in the panel", ("<Primary>plus",), None),
     Shortcut("Panels", "Smaller text in the panel", ("<Primary>minus",), None),
